@@ -20,6 +20,7 @@
  optionally within square brackets <email>.
 
  * Mojaloop Foundation
+ - Yong Zhuo Yu <yongzhuoyu@gmail.com>
  - Name Surname <name.surname@mojaloop.io>
 
  * Eugen Klymniuk <eugen.klymniuk@infitx.com>
@@ -39,6 +40,8 @@ axios.create = jest.fn(() => axios)
 
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
 const ENUM = require('@mojaloop/central-services-shared').Enum
+const { Request } = require('@mojaloop/central-services-shared').Util
+const JwsSigner = require('@mojaloop/sdk-standard-components').Jws.signer
 const { FSPIOPError } = require('@mojaloop/central-services-error-handling/src/factory')
 const Metrics = require('@mojaloop/central-services-metrics')
 
@@ -50,7 +53,6 @@ const { logger } = require('../../../src/lib')
 const { makeAppInteroperabilityHeader } = require('../../../src/lib/util')
 const { HEADERS, RESOURCES, ERROR_MESSAGES } = require('../../../src/constants')
 const { fxQuoteMocks } = require('../../mocks')
-const Http = require('../../../src/lib/http')
 
 Metrics.setup(new Config().instrumentationMetricsConfig)
 
@@ -759,26 +761,36 @@ describe('FxQuotesModel Tests -->', () => {
   })
 
   describe('sendErrorCallback', () => {
+    const makeFspiopError = () => ErrorHandler.CreateFSPIOPError({ code: 2001, message: 'Generic server error' }, '', new Error('Test error'))
+
+    // Shared arrange: a model with a resolved callback endpoint and a stubbed sendRequest
+    const arrangeModel = ({ rejectWith } = {}) => {
+      fxQuotesModel = new FxQuotesModel(deps)
+      fxQuotesModel._getParticipantEndpoint = jest.fn().mockResolvedValue(mockEndpoint)
+      const sendRequest = jest.spyOn(Request, 'sendRequest')
+      if (rejectWith) sendRequest.mockRejectedValue(rejectWith)
+      else sendRequest.mockResolvedValue({ status: 200 })
+      return fxQuotesModel
+    }
+    const sendRequestArgs = () => Request.sendRequest.mock.calls[0][0]
+
     test('should throw fspiop error if no destination found', async () => {
       fxQuotesModel = new FxQuotesModel(deps)
       fxQuotesModel._getParticipantEndpoint = jest.fn().mockResolvedValue(undefined)
-      const fspiopError = ErrorHandler.CreateFSPIOPError({ code: 2001, message: 'Generic server error' }, '', new Error('Test error'))
-      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], fspiopError, conversionRequestId, headers, childSpan)).rejects.toThrow(ERROR_MESSAGES.NO_FX_CALLBACK_ENDPOINT(headers['fspiop-source'], conversionRequestId))
+      jest.spyOn(Request, 'sendRequest')
+      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], makeFspiopError(), conversionRequestId, headers, childSpan)).rejects.toThrow(ERROR_MESSAGES.NO_FX_CALLBACK_ENDPOINT(headers['fspiop-source'], conversionRequestId))
+      expect(Request.sendRequest).not.toHaveBeenCalled()
     })
 
     test('should send error callback with flag modifyHeaders === false', async () => {
       headers['fspiop-signature'] = 'signature'
-      fxQuotesModel = new FxQuotesModel(deps)
-      fxQuotesModel._getParticipantEndpoint = jest.fn().mockResolvedValue(mockEndpoint)
-      jest.spyOn(fxQuotesModel, 'sendHttpRequest')
-      jest.spyOn(Http, 'httpRequestBase').mockResolvedValue({ status: 200 })
-
-      const fspiopError = ErrorHandler.CreateFSPIOPError({ code: 2001, message: 'Generic server error' }, '', new Error('Test error'))
+      arrangeModel()
+      const fspiopError = makeFspiopError()
 
       await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], fspiopError, conversionRequestId, headers, childSpan, false)).resolves.toBeUndefined()
 
-      expect(fxQuotesModel.sendHttpRequest).toBeCalledTimes(1)
-      const [args] = fxQuotesModel.sendHttpRequest.mock.calls[0]
+      expect(Request.sendRequest).toBeCalledTimes(1)
+      const args = sendRequestArgs()
       expect(args.headers['FSPIOP-Source']).toBe(headers['fspiop-source'])
       expect(args.headers['FSPIOP-Destination']).toBe(headers['fspiop-destination'])
       expect(args.headers['FSPIOP-Signature']).toBe(headers['fspiop-signature'])
@@ -787,137 +799,93 @@ describe('FxQuotesModel Tests -->', () => {
       expect(args.headers.Accept).toBeUndefined()
       expect(args.method).toBe(ENUM.Http.RestMethods.PUT)
       expect(args.url).toBe(`${mockEndpoint}/fxQuotes/${conversionRequestId}/error`)
-      expect(args.data).toStrictEqual(fspiopError.toApiErrorObject())
+      expect(args.payload).toStrictEqual(fspiopError.toApiErrorObject())
+      // forwarded (DFSP-sourced) messages are not re-signed by the hub
+      expect(args.source).toBe(headers['fspiop-source'])
+      expect(args.jwsSigner).toBeUndefined()
     })
 
-    test('should reformat and re-throw http request error to fspiop error', async () => {
-      fxQuotesModel = new FxQuotesModel(deps)
-      fxQuotesModel._getParticipantEndpoint = jest.fn().mockResolvedValue(mockEndpoint)
-      fxQuotesModel.sendHttpRequest = jest.fn(async () => { throw new Error('Test error') })
-      const fspiopError = ErrorHandler.CreateFSPIOPError({ code: 2001, message: 'Generic server error' }, '', new Error('Test error'))
+    test('should forward the original payload when provided', async () => {
+      arrangeModel()
+      const originalPayload = { errorInformation: { errorCode: '3100', errorDescription: 'from payee' } }
 
-      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], fspiopError, conversionRequestId, headers, childSpan, false)).rejects.toThrow(FSPIOPError)
+      await fxQuotesModel.sendErrorCallback(headers['fspiop-source'], makeFspiopError(), conversionRequestId, headers, null, false, originalPayload)
+
+      expect(sendRequestArgs().payload).toBe(originalPayload)
     })
 
-    test('should re-throw error response from callback if not OK', async () => {
-      fxQuotesModel = new FxQuotesModel(deps)
-      fxQuotesModel._getParticipantEndpoint = jest.fn().mockResolvedValue(mockEndpoint)
-      fxQuotesModel.sendHttpRequest = jest.fn(async () => ({ status: 500 }))
-      const fspiopError = ErrorHandler.CreateFSPIOPError({ code: 2001, message: 'Generic server error' }, '', new Error('Test error'))
+    test.each([
+      ['DESTINATION_COMMUNICATION_ERROR', ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR],
+      ['ID_NOT_FOUND (downstream 404)', ErrorHandler.Enums.FSPIOPErrorCodes.ID_NOT_FOUND]
+    ])('should propagate the %s error classified by sendRequest', async (_, errorCode) => {
+      arrangeModel({ rejectWith: ErrorHandler.CreateFSPIOPError(errorCode, 'callback failed') })
 
-      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], fspiopError, conversionRequestId, headers, childSpan, false)).rejects.toThrow(ERROR_MESSAGES.CALLBACK_UNSUCCESSFUL_HTTP_RESPONSE)
+      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], makeFspiopError(), conversionRequestId, headers, childSpan, false))
+        .rejects.toHaveProperty('apiErrorCode.code', errorCode.code)
     })
 
-    test('should jws sign the request if jwsSign is true', async () => {
+    test('should reformat and re-throw a non-FSPIOP error to fspiop error', async () => {
+      arrangeModel({ rejectWith: new Error('Test error') })
+
+      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], makeFspiopError(), conversionRequestId, headers, childSpan, false)).rejects.toThrow(FSPIOPError)
+    })
+
+    test('should pass a jwsSigner to sendRequest (not pre-sign) if jwsSign is true and source is the hub', async () => {
       envConfig.jws.jwsSign = true
       envConfig.jws.jwsSigningKey = fs.readFileSync(path.join(__dirname, '../../../secrets/jwsSigningKey.key'), 'utf-8')
-      fxQuotesModel = new FxQuotesModel(deps)
-      fxQuotesModel._getParticipantEndpoint = jest.fn().mockResolvedValue(mockEndpoint)
-      fxQuotesModel.sendHttpRequest = jest.fn(async () => ({ status: 200 }))
-      const fspiopError = ErrorHandler.CreateFSPIOPError({ code: 2001, message: 'Generic server error' }, '', new Error('Test error'))
+      arrangeModel()
 
-      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], fspiopError, conversionRequestId, headers, childSpan, true)).resolves.toBeUndefined()
+      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], makeFspiopError(), conversionRequestId, headers, childSpan, true)).resolves.toBeUndefined()
 
-      expect(fxQuotesModel.sendHttpRequest).toBeCalledTimes(1)
-      const [args] = fxQuotesModel.sendHttpRequest.mock.calls[0]
-      expect(args.headers['fspiop-signature']).toContain('signature')
+      expect(Request.sendRequest).toBeCalledTimes(1)
+      const args = sendRequestArgs()
+      expect(args.jwsSigner).toBeInstanceOf(JwsSigner)
+      // sendRequest signs after transformHeaders, so no signature is added beforehand
+      expect(args.headers['fspiop-signature']).toBeUndefined()
     })
 
     test('should send errorCallback with fspiopSource as hub (flag modifyHeaders === true) [CSI-414]', async () => {
-      const apiErrorCode = { code: 2001, message: 'Generic server error' }
-      const fspiopError = ErrorHandler.CreateFSPIOPError(apiErrorCode, '', new Error('XXX'))
       const source = `source-${Date.now()}`
-      const conversionRequestId = `conversionRequestId-${Date.now()}`
-      const headers = {}
-      const modifyHeaders = true
-      fxQuotesModel = new FxQuotesModel(deps)
-      fxQuotesModel._getParticipantEndpoint = jest.fn(async () => `https://some.endpoint/${Date.now()}`)
-      fxQuotesModel.sendHttpRequest = jest.fn(async () => ({ status: 200 }))
+      arrangeModel()
 
-      const result = await fxQuotesModel.sendErrorCallback(source, fspiopError, conversionRequestId, headers, null, modifyHeaders)
+      const result = await fxQuotesModel.sendErrorCallback(source, makeFspiopError(), conversionRequestId, {}, null, true)
+
       expect(result).toBeUndefined()
-      expect(fxQuotesModel.sendHttpRequest).toBeCalledTimes(1)
-      const [args] = fxQuotesModel.sendHttpRequest.mock.calls[0]
+      expect(Request.sendRequest).toBeCalledTimes(1)
+      const args = sendRequestArgs()
       expect(args.headers[HEADERS.fspiopSource]).toBe(envConfig.hubName)
+      expect(args.source).toBe(envConfig.hubName)
+      expect(args.destination).toBe(source)
     })
 
     test('should set fxQuotes resource in accept and contentType headers (fspiop-source is hub)', async () => {
-      const resource = RESOURCES.fxQuotes
       const version = envConfig.protocolVersions.CONTENT.DEFAULT
       const headers = {
-        [HEADERS.contentType]: makeAppInteroperabilityHeader(resource, version)
+        [HEADERS.contentType]: makeAppInteroperabilityHeader(RESOURCES.fxQuotes, version)
       }
-      const source = `source-${Date.now()}`
-      const conversionRequestId = `conversionRequestId-${Date.now()}`
-      const apiErrorCode = { code: 2001, message: 'Generic server error' }
-      const fspiopError = ErrorHandler.CreateFSPIOPError(apiErrorCode, '', new Error('Some error'))
+      arrangeModel()
 
-      await fxQuotesModel.sendErrorCallback(source, fspiopError, conversionRequestId, headers, null)
-      expect(fxQuotesModel.sendHttpRequest).toBeCalledTimes(1)
-      const [args] = fxQuotesModel.sendHttpRequest.mock.calls[0]
+      await fxQuotesModel.sendErrorCallback(`source-${Date.now()}`, makeFspiopError(), conversionRequestId, headers, null)
+
+      expect(Request.sendRequest).toBeCalledTimes(1)
+      const args = sendRequestArgs()
       expect(args.headers[HEADERS.contentType]).toBe(headers[HEADERS.contentType])
       expect(args.headers[HEADERS.fspiopSource]).toBe(envConfig.hubName)
+      expect(args.protocolVersions).toEqual({ content: version, accept: envConfig.protocolVersions.ACCEPT.DEFAULT })
+    })
+
+    test('should not pass the span to sendRequest (span context and audit handled by injectSpanContext)', async () => {
+      arrangeModel()
+
+      await fxQuotesModel.sendErrorCallback(headers['fspiop-source'], makeFspiopError(), conversionRequestId, headers, childSpan, false)
+
+      expect(Request.sendRequest).toBeCalledWith(expect.not.objectContaining({ span: expect.anything() }))
     })
 
     test('should rethrow error if metrics is disabled', async () => {
       fxQuotesModel.envConfig.instrumentationMetricsDisabled = true
-      const fspiopError = ErrorHandler.CreateFSPIOPError({ code: 2001, message: 'Generic server error' }, '', new Error('Test error'))
       fxQuotesModel._getParticipantEndpoint = jest.fn().mockImplementation(() => { throw new Error('Test error') })
-      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], fspiopError, conversionRequestId, headers, childSpan)).rejects.toThrow()
-    })
-  })
-
-  describe('sendHttpRequest', () => {
-    test('should rethrow an error if error is thrown', async () => {
-      const options = { method: 'GET', url: 'https://example.com' }
-      const fspiopSource = 'source'
-      const fspiopDest = 'destination'
-      const error = new Error('Network Error')
-
-      fxQuotesModel = new FxQuotesModel(deps)
-      Http.httpRequestBase.mockImplementationOnce(() => { throw error })
-
-      await expect(fxQuotesModel.sendHttpRequest(options, fspiopSource, fspiopDest)).rejects.toThrow('Network Error')
-
-      expect(Http.httpRequestBase).toBeCalledWith(options, expect.anything())
-    })
-
-    test('should propagate FSPIOP errorInformation from HTTP 4xx response', async () => {
-      const options = { method: 'GET', url: 'https://example.com' }
-      const axiosError = new Error('Request failed with status code 400')
-      axiosError.response = {
-        status: 400,
-        data: { errorInformation: { errorCode: '3100', errorDescription: 'Generic validation error' } }
-      }
-
-      fxQuotesModel = new FxQuotesModel(deps)
-      Http.httpRequestBase.mockRejectedValueOnce(axiosError)
-
-      await expect(fxQuotesModel.sendHttpRequest(options, 'source', 'destination')).rejects.toThrow('Generic validation error')
-    })
-
-    test('should handle HTTP 4xx without errorInformation as CLIENT_ERROR', async () => {
-      const options = { method: 'GET', url: 'https://example.com' }
-      const axiosError = new Error('Request failed with status code 400')
-      axiosError.response = { status: 400, data: {} }
-
-      fxQuotesModel = new FxQuotesModel(deps)
-      Http.httpRequestBase.mockRejectedValueOnce(axiosError)
-
-      await expect(fxQuotesModel.sendHttpRequest(options, 'source', 'destination')).rejects.toThrow('client error in sendHttpRequest')
-    })
-
-    test('should rethrow error if metrics is disabled', async () => {
-      const options = { method: 'GET', url: 'https://example.com' }
-      const fspiopSource = 'source'
-      const fspiopDest = 'destination'
-      const error = new Error('Network Error')
-
-      fxQuotesModel = new FxQuotesModel(deps)
-      jest.spyOn(Http, 'httpRequestBase').mockImplementation(() => { throw error })
-      fxQuotesModel.envConfig.instrumentationMetricsDisabled = true
-
-      await expect(fxQuotesModel.sendHttpRequest(options, fspiopSource, fspiopDest)).rejects.toThrow()
+      await expect(fxQuotesModel.sendErrorCallback(headers['fspiop-source'], makeFspiopError(), conversionRequestId, headers, childSpan)).rejects.toThrow()
     })
   })
 })

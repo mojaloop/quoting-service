@@ -38,7 +38,7 @@
  ******/
 
 const axios = require('axios')
-const { Enum, Util } = require('@mojaloop/central-services-shared')
+const { Enum } = require('@mojaloop/central-services-shared')
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
 const EventSdk = require('@mojaloop/event-sdk')
 const MLNumber = require('@mojaloop/ml-number')
@@ -1032,24 +1032,8 @@ class QuotesModel extends BaseQuotesModel {
       log.debug('sendErrorCallback quote http request opts:', { opts })
       if (span) opts = super.injectSpanContext(span, opts, { quoteId })
 
-      // Let sendRequest sign the request AFTER transformHeaders (which strips a pre-added
-      // fspiop-signature when the source is the hub), rather than pre-signing here. See
-      // mojaloop/project#4444.
-      const jwsSigner = super.getJwsSigner(opts.headers)
-
-      // Note: span context injection and audit are already handled above by
-      // injectSpanContext, so we intentionally do not pass `span` to sendRequest
-      // to avoid emitting a duplicate egress audit event. See mojaloop/project#4444.
       step = 'sendRequest-2'
-      const res = await Util.Request.sendRequest({
-        url: opts.url,
-        headers: opts.headers,
-        method: opts.method,
-        payload: opts.data,
-        jwsSigner,
-        hubNameRegex: this.envConfig.hubNameRegex,
-        ...super.getSendRequestHeaderOptions(opts.headers)
-      })
+      const res = await super.sendCallbackRequest(opts)
       histTimer({ success: true, queryName: 'quote_sendErrorCallback' })
       this.log.verbose(`callback got response: ${res.status} ${res.statusText}`)
     } catch (err) {
