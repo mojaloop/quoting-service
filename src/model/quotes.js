@@ -20,6 +20,7 @@
  optionally within square brackets <email>.
 
  * Mojaloop Foundation
+ - Yong Zhuo Yu <yongzhuoyu@gmail.com>
  - Name Surname <name.surname@mojaloop.io>
 
  Initial contribution
@@ -1043,8 +1044,6 @@ class QuotesModel extends BaseQuotesModel {
       const res = await Util.Request.sendRequest({
         url: opts.url,
         headers: opts.headers,
-        source: opts.headers[Enum.Http.Headers.FSPIOP.SOURCE],
-        destination: opts.headers[Enum.Http.Headers.FSPIOP.DESTINATION],
         method: opts.method,
         payload: opts.data,
         jwsSigner,

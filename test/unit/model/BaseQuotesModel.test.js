@@ -75,10 +75,22 @@ describe('BaseQuotesModel Tests -->', () => {
       const { CONTENT, ACCEPT } = model.envConfig.protocolVersions
 
       expect(model.getSendRequestHeaderOptions(makeHubHeaders(model, true))).toEqual({
+        source: model.envConfig.hubName,
+        destination: 'payeefsp',
         apiType: API_TYPES.iso20022,
         protocolVersions: { content: CONTENT.DEFAULT, accept: ACCEPT.DEFAULT }
       })
       expect(model.getSendRequestHeaderOptions(makeHubHeaders(model, false)).apiType).toBe(API_TYPES.fspiop)
+    })
+
+    // generateRequestHeaders builds capitalised keys ('FSPIOP-Source'), generateRequestHeadersForJWS
+    // lowercase ones; sendRequest throws if source is missing, so both must be read.
+    test('should read source and destination case-insensitively', () => {
+      const model = new BaseQuotesModel(deps)
+
+      expect(model.getSendRequestHeaderOptions({ 'FSPIOP-Source': 'payerfsp', 'FSPIOP-Destination': 'payeefsp' }))
+        .toMatchObject({ source: 'payerfsp', destination: 'payeefsp' })
+      expect(model.getSendRequestHeaderOptions({})).toMatchObject({ source: undefined, destination: undefined })
     })
 
     // Contract test against the real central-services-shared transformHeaders, which sendRequest
