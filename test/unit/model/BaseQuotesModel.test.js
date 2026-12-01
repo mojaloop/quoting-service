@@ -27,6 +27,8 @@
 
 const { randomUUID } = require('node:crypto')
 const Metrics = require('@mojaloop/central-services-metrics')
+const { Util } = require('@mojaloop/central-services-shared')
+const { API_TYPES } = require('#src/constants')
 
 const BaseQuotesModel = require('#src/model/BaseQuotesModel')
 const { createDeps } = require('#src/model/deps')
@@ -57,5 +59,47 @@ describe('BaseQuotesModel Tests -->', () => {
     const [errMessage, meta] = logErrorSpy.mock.lastCall
     expect(errMessage).toBe('error initializing metrics in BaseQuotesModel: ')
     expect(meta.stack).toBe(error.stack)
+  })
+
+  describe('getSendRequestHeaderOptions', () => {
+    // Headers as this service builds them for a hub-sourced callback (see lib/util applyResourceVersionHeaders)
+    const makeHubHeaders = (model, isIso) => ({
+      'content-type': `application/vnd.interoperability${isIso ? '.iso20022' : ''}.quotes+json;version=${model.envConfig.protocolVersions.CONTENT.DEFAULT}`,
+      'fspiop-source': model.envConfig.hubName,
+      'fspiop-destination': 'payeefsp',
+      date: new Date().toUTCString()
+    })
+
+    test('should decide the API type per request and map protocolVersions to the lowercase shape', () => {
+      const model = new BaseQuotesModel(deps)
+      const { CONTENT, ACCEPT } = model.envConfig.protocolVersions
+
+      expect(model.getSendRequestHeaderOptions(makeHubHeaders(model, true))).toEqual({
+        apiType: API_TYPES.iso20022,
+        protocolVersions: { content: CONTENT.DEFAULT, accept: ACCEPT.DEFAULT }
+      })
+      expect(model.getSendRequestHeaderOptions(makeHubHeaders(model, false)).apiType).toBe(API_TYPES.fspiop)
+    })
+
+    // Contract test against the real central-services-shared transformHeaders, which sendRequest
+    // applies before sending: for a hub-sourced callback it rebuilds content-type from these options,
+    // so the header this service built must come out unchanged (ISO requests must stay ISO).
+    test.each([
+      ['ISO 20022', true],
+      ['FSPIOP', false]
+    ])('should keep the %s content-type unchanged through sendRequest header transformation', (_, isIso) => {
+      const model = new BaseQuotesModel(deps)
+      const headers = makeHubHeaders(model, isIso)
+
+      const transformed = Util.Headers.transformHeaders(headers, {
+        httpMethod: 'PUT',
+        sourceFsp: headers['fspiop-source'],
+        destinationFsp: headers['fspiop-destination'],
+        hubNameRegex: model.envConfig.hubNameRegex,
+        ...model.getSendRequestHeaderOptions(headers)
+      })
+
+      expect(transformed['content-type']).toBe(headers['content-type'])
+    })
   })
 })

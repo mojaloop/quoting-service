@@ -29,7 +29,7 @@ const Metrics = require('@mojaloop/central-services-metrics')
 const EventSdk = require('@mojaloop/event-sdk')
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
 const { Enum, Util } = require('@mojaloop/central-services-shared')
-const { RESOURCES } = require('../constants')
+const { API_TYPES, RESOURCES } = require('../constants')
 
 /**
  * @typedef {Object} QuotesDeps
@@ -197,6 +197,22 @@ class BaseQuotesModel {
       return this.jwsSignerFactory(jws.jwsSigningKey, this.log.child())
     }
     return undefined
+  }
+
+  /**
+   * Returns the apiType and protocolVersions to pass to central-services-shared sendRequest.
+   * When the source is the hub, its transformHeaders rebuilds content-type/accept from these,
+   * so they must match how this service built the headers: the API type is decided per request
+   * from the headers (the handler process runs with the FSPIOP config even for ISO requests),
+   * and protocolVersions is mapped to the lowercase { content, accept } shape transformHeaders
+   * reads (this service stores it as { CONTENT: { DEFAULT }, ACCEPT: { DEFAULT } }).
+   */
+  getSendRequestHeaderOptions (headers) {
+    const { CONTENT, ACCEPT } = this.envConfig.protocolVersions
+    return {
+      apiType: this.libUtil.isIso20022ApiRequest(headers) ? API_TYPES.iso20022 : API_TYPES.fspiop,
+      protocolVersions: { content: CONTENT.DEFAULT, accept: ACCEPT.DEFAULT }
+    }
   }
 
   injectSpanContext (span, requestOpts, operationName, tags = {}) {

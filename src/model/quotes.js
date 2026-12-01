@@ -1049,8 +1049,7 @@ class QuotesModel extends BaseQuotesModel {
         payload: opts.data,
         jwsSigner,
         hubNameRegex: this.envConfig.hubNameRegex,
-        protocolVersions: this.envConfig.protocolVersions,
-        apiType: this.envConfig.isIsoApi ? Util.Hapi.API_TYPES.iso20022 : Util.Hapi.API_TYPES.fspiop
+        ...super.getSendRequestHeaderOptions(opts.headers)
       })
       histTimer({ success: true, queryName: 'quote_sendErrorCallback' })
       this.log.verbose(`callback got response: ${res.status} ${res.statusText}`)
