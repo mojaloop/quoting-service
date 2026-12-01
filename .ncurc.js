@@ -19,6 +19,14 @@ module.exports = {
     // @mojaloop/ml-schema-transformer-lib 2.10.2 moves to @apidevtools/swagger-parser 13.1.0, whose
     // @apidevtools/json-schema-ref-parser 16.x is ESM-only; Jest cannot load it and 24 unit test suites fail.
     // TODO: REMOVE THIS REJECT ENTRY ONCE THE TRANSFORMER LIB SHIPS A CJS-LOADABLE BUILD OR JEST IS SET UP FOR ESM.
-    "@mojaloop/ml-schema-transformer-lib"
+    "@mojaloop/ml-schema-transformer-lib",
+    // @mojaloop/central-services-shared 20.x and @mojaloop/central-services-stream 12.x move the process
+    // exit from the libraries to the service: stream 12 drops its Kafka exit hooks and shared 20 adds
+    // Util.startingProcess to replace them (and raises the logger peer to 12.x). Bumping without adopting
+    // Util.startingProcess here would leave the Kafka clients with no exit handling.
+    // TODO: ADOPT Util.startingProcess (REPLACING src/lib/startingProcess.js) AND REMOVE THESE TWO ENTRIES
+    // AS PART OF mojaloop/project#4604 STEP 4 ("SERVICES MOVE TO startingProcess").
+    "@mojaloop/central-services-shared",
+    "@mojaloop/central-services-stream"
   ]
 }
