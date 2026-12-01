@@ -33,8 +33,8 @@ const { Enum, Util } = require('@mojaloop/central-services-shared')
 const { API_TYPES, RESOURCES } = require('../constants')
 
 /** Case-insensitive header lookup; `name` must be lowercase. */
-const getHeaderValue = (headers = {}, name) => {
-  const key = Object.keys(headers).find(k => k.toLowerCase() === name)
+const getHeaderValue = (headers, name) => {
+  const key = Object.keys(headers || {}).find(k => k.toLowerCase() === name)
   return key === undefined ? undefined : headers[key]
 }
 
