@@ -20,6 +20,7 @@
  optionally within square brackets <email>.
 
  * Mojaloop Foundation
+ - Yong Zhuo Yu <yongzhuoyu@gmail.com>
  * Eugen Klymniuk <eugen.klymniuk@infitx.com>
 
  --------------
@@ -29,7 +30,13 @@ const Metrics = require('@mojaloop/central-services-metrics')
 const EventSdk = require('@mojaloop/event-sdk')
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
 const { Enum, Util } = require('@mojaloop/central-services-shared')
-const { RESOURCES } = require('../constants')
+const { API_TYPES, RESOURCES } = require('../constants')
+
+/** Case-insensitive header lookup; `name` must be lowercase. */
+const getHeaderValue = (headers, name) => {
+  const key = Object.keys(headers || {}).find(k => k.toLowerCase() === name)
+  return key === undefined ? undefined : headers[key]
+}
 
 /**
  * @typedef {Object} QuotesDeps
@@ -177,16 +184,46 @@ class BaseQuotesModel {
   }
 
   addFspiopSignatureHeader (opts) {
-    const { jws } = this.envConfig
-    // If JWS is enabled and the 'fspiop-source' matches the configured jws header value (i.e. the hubName)
-    // that means it's a switch generated message and we need to sign it
-    if (!opts.headers['fspiop-signature'] &&
-      jws?.jwsSign &&
-      opts.headers['fspiop-source'] === jws.fspiopSourceToSign
-    ) {
+    const jwsSigner = this.getJwsSigner(opts.headers)
+    // If this is a switch generated message (see getJwsSigner) and not already signed, sign it
+    if (jwsSigner && !opts.headers['fspiop-signature']) {
       this.log.verbose('Getting the JWS Signer to sign the switch generated message')
-      const jwsSigner = this.jwsSignerFactory(jws.jwsSigningKey, this.log.child())
       opts.headers['fspiop-signature'] = jwsSigner.getSignature(opts)
+    }
+  }
+
+  /**
+   * Returns a JWS signer when JWS signing is enabled and the message is switch-generated
+   * (i.e. the 'fspiop-source' is the hub), otherwise undefined. Used both to sign inline
+   * (addFspiopSignatureHeader) and to hand to central-services-shared sendRequest, which
+   * signs after transformHeaders.
+   */
+  getJwsSigner (headers) {
+    const { jws } = this.envConfig
+    if (jws?.jwsSign && headers?.['fspiop-source'] === jws.fspiopSourceToSign) {
+      return this.jwsSignerFactory(jws.jwsSigningKey, this.log.child())
+    }
+    return undefined
+  }
+
+  /**
+   * Returns the header-derived options to pass to central-services-shared sendRequest:
+   * - source/destination: read case-insensitively, because callback headers are built either by
+   *   generateRequestHeaders ('FSPIOP-Source') or generateRequestHeadersForJWS ('fspiop-source'),
+   *   and sendRequest rejects a missing source.
+   * - apiType/protocolVersions: when the source is the hub, transformHeaders rebuilds
+   *   content-type/accept from these, so they must match how this service built the headers. The
+   *   API type is decided per request (the handler process runs with the FSPIOP config even for ISO
+   *   requests), and protocolVersions is mapped to the lowercase { content, accept } shape
+   *   transformHeaders reads (this service stores it as { CONTENT: { DEFAULT }, ACCEPT: { DEFAULT } }).
+   */
+  getSendRequestHeaderOptions (headers) {
+    const { CONTENT, ACCEPT } = this.envConfig.protocolVersions
+    return {
+      source: getHeaderValue(headers, Enum.Http.Headers.FSPIOP.SOURCE),
+      destination: getHeaderValue(headers, Enum.Http.Headers.FSPIOP.DESTINATION),
+      apiType: this.libUtil.isIso20022ApiRequest(headers) ? API_TYPES.iso20022 : API_TYPES.fspiop,
+      protocolVersions: { content: CONTENT.DEFAULT, accept: ACCEPT.DEFAULT }
     }
   }
 
