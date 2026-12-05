@@ -20,6 +20,7 @@
  optionally within square brackets <email>.
 
  * Mojaloop Foundation
+ - Yong Zhuo Yu <yongzhuoyu@gmail.com>
  - Name Surname <name.surname@mojaloop.io>
 
  Initial contribution
@@ -60,9 +61,9 @@ axios.create = jest.fn(() => axios)
 
 const Enum = require('@mojaloop/central-services-shared').Enum
 const LibUtil = require('@mojaloop/central-services-shared').Util
+const Request = LibUtil.Request
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
 const EventSdk = require('@mojaloop/event-sdk')
-const JwsSigner = require('@mojaloop/sdk-standard-components').Jws.signer
 const Metrics = require('@mojaloop/central-services-metrics')
 
 const BulkQuotesModel = require('../../../src/model/bulkQuotes')
@@ -71,7 +72,6 @@ const Config = jest.requireActual('../../../src/lib/config')
 const Db = require('../../../src/data/database')
 const Http = require('../../../src/lib/http')
 const Util = require('../../../src/lib/util')
-const { jwsSigningKey } = require('#test/mocks')
 
 Metrics.setup(new Config().instrumentationMetricsConfig)
 
@@ -557,6 +557,16 @@ describe('BulkQuotesModel', () => {
         .rejects
         .toHaveProperty('apiErrorCode.code', ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_FSP_ERROR.code)
     })
+    it('should pass the span to sendErrorCallback when participant endpoint is not found', async () => {
+      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(undefined)
+      bulkQuotesModel.sendErrorCallback = jest.fn().mockResolvedValue(undefined)
+
+      await bulkQuotesModel.forwardBulkQuoteUpdate(mockData.headers, mockData.bulkQuoteId, mockData.bulkQuoteUpdate, mockChildSpan)
+
+      expect(bulkQuotesModel.sendErrorCallback).toHaveBeenCalledWith(
+        mockData.headers['fspiop-source'], expect.anything(), mockData.bulkQuoteId, mockData.headers, mockChildSpan, true
+      )
+    })
     it('should not use spans when undefined and should throw when participant endpoint is invalid', async () => {
       expect.assertions(3)
 
@@ -876,343 +886,119 @@ describe('BulkQuotesModel', () => {
   })
 
   describe('sendErrorCallback', () => {
+    const callbackUrl = 'http://localhost:8444/payeefsp/bulkQuotes/test123/error'
+
+    // Shared arrange: resolve endpoint + headers, stub sendRequest, build an fspiopError
+    const arrangeSendErrorCallback = ({ rejectWith } = {}) => {
+      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
+      Util.generateRequestHeaders.mockReturnValueOnce({})
+      const sendRequest = jest.spyOn(Request, 'sendRequest')
+      if (rejectWith) sendRequest.mockRejectedValueOnce(rejectWith)
+      else sendRequest.mockResolvedValueOnce({ status: 200 })
+      return ErrorHandler.ReformatFSPIOPError(new Error('Test Error'))
+    }
+
     beforeEach(() => {
       // restore the current method in test to its original implementation
       bulkQuotesModel.sendErrorCallback.mockRestore()
     })
 
-    it('sends the error callback without a span', async () => {
+    afterEach(() => {
+      Request.sendRequest.mockRestore?.()
+    })
+
+    it('sends the error callback via central-services-shared sendRequest', async () => {
       // Arrange
       expect.assertions(1)
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      Http.httpRequestBase.mockImplementationOnce(() => Promise.resolve({ status: 200 }))
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      const expectedOptions = {
-        method: Enum.Http.RestMethods.PUT,
-        url: 'http://localhost:8444/payeefsp/bulkQuotes/test123/error',
-        data: fspiopError.toApiErrorObject(mockConfig.errorHandling),
-        headers: {}
-      }
+      const fspiopError = arrangeSendErrorCallback()
 
       // Act
       await bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers)
 
       // Assert
-      expect(Http.httpRequestBase).toBeCalledWith(expectedOptions, expect.anything())
+      expect(Request.sendRequest).toBeCalledWith(expect.objectContaining({
+        method: Enum.Http.RestMethods.PUT,
+        url: callbackUrl,
+        payload: fspiopError.toApiErrorObject(mockConfig.errorHandling)
+      }))
     })
 
     it('sends the error callback and handles the span', async () => {
       // Arrange
-      expect.assertions(3)
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      Http.httpRequestBase.mockImplementationOnce(() => Promise.resolve({ status: 200 }))
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      mockSpan.injectContextToHttpRequest = jest.fn().mockImplementation(() => ({
-        headers: {
-          spanHeaders: '12345'
-        },
-        method: Enum.Http.RestMethods.PUT,
-        url: 'http://localhost:8444/payeefsp/quotes/test123/error',
-        data: {}
-      }))
+      expect.assertions(4)
+      const fspiopError = arrangeSendErrorCallback()
+      mockSpan.injectContextToHttpRequest = jest.fn(opts => ({ ...opts, headers: { ...opts.headers, spanHeaders: '12345' } }))
       mockSpan.audit = jest.fn()
-      const expectedOptions = {
-        method: Enum.Http.RestMethods.PUT,
-        url: 'http://localhost:8444/payeefsp/quotes/test123/error',
-        data: {},
-        headers: {
-          spanHeaders: '12345'
-        }
-      }
 
       // Act
       await bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers, mockSpan)
 
-      // Assert
+      // Assert: span context + audit are handled by injectSpanContext, and span is NOT passed to
+      // sendRequest (avoids a duplicate egress audit event)
       expect(mockSpan.injectContextToHttpRequest).toBeCalledTimes(1)
       expect(mockSpan.audit).toBeCalledTimes(1)
-      expect(Http.httpRequestBase).toBeCalledWith(expectedOptions, expect.anything())
-    })
-
-    it('sends the error callback JWS signed', async () => {
-      // Arrange
-      const jwsSignSpy = jest.spyOn(JwsSigner.prototype, 'getSignature')
-      // expect.assertions(6)
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      Http.httpRequestBase.mockImplementationOnce(() => Promise.resolve({ status: 200 }))
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      mockSpan.injectContextToHttpRequest = jest.fn().mockImplementation(() => ({
-        headers: {
-          spanHeaders: '12345',
-          'fspiop-source': mockConfig.hubName,
-          'fspiop-destination': 'dfsp2'
-        },
-        method: Enum.Http.RestMethods.PUT,
-        url: 'http://localhost:8444/payeefsp/quotes/test123/error',
-        data: {}
-      }))
-      mockSpan.audit = jest.fn()
-      mockConfig.jws.jwsSign = true
-      mockConfig.jws.jwsSigningKey = jwsSigningKey
-      // Act
-      await bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers, mockSpan, true)
-      // Assert
-      expect(mockSpan.injectContextToHttpRequest).toBeCalledTimes(1)
-      expect(mockSpan.audit).toBeCalledTimes(1)
-      expect(jwsSignSpy).toBeCalledTimes(1)
-      expect(Http.httpRequestBase.mock.calls[0][0].headers).toHaveProperty('fspiop-signature')
-      expect(Http.httpRequestBase.mock.calls[0][0].headers['fspiop-signature']).toEqual(expect.stringContaining('signature'))
-      expect(Http.httpRequestBase.mock.calls[0][0].headers['fspiop-signature']).toEqual(expect.stringContaining('protectedHeader'))
-      jwsSignSpy.mockRestore()
-    })
-
-    it('sends the error callback NOT JWS signed', async () => {
-      // Arrange
-      const jwsSignSpy = jest.spyOn(JwsSigner.prototype, 'getSignature')
-      expect.assertions(5)
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      Http.httpRequestBase.mockImplementationOnce(() => Promise.resolve({ status: 200 }))
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      mockSpan.injectContextToHttpRequest = jest.fn().mockImplementation(() => ({
-        headers: {
-          spanHeaders: '12345',
-          'fspiop-source': mockConfig.hubName,
-          'fspiop-destination': 'dfsp2'
-        },
-        method: Enum.Http.RestMethods.PUT,
-        url: 'http://localhost:8444/payeefsp/quotes/test123/error',
-        data: {}
-      }))
-      mockSpan.audit = jest.fn()
-      const expectedOptions = {
-        method: Enum.Http.RestMethods.PUT,
-        url: 'http://localhost:8444/payeefsp/quotes/test123/error',
-        data: {},
-        headers: {
-          spanHeaders: '12345',
-          'fspiop-source': mockConfig.hubName,
-          'fspiop-destination': 'dfsp2'
-        }
-      }
-      mockConfig.jws.jwsSign = false
-      // Act
-      await bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers, mockSpan, true)
-      // Assert
-      expect(mockSpan.injectContextToHttpRequest).toBeCalledTimes(1)
-      expect(mockSpan.audit).toBeCalledTimes(1)
-      expect(jwsSignSpy).not.toHaveBeenCalled()
-      expect(Http.httpRequestBase.mock.calls[0][0].headers).not.toHaveProperty('fspiop-signature')
-      expect(Http.httpRequestBase).toBeCalledWith(expectedOptions, expect.anything())
-      jwsSignSpy.mockRestore()
-    })
-
-    it('sends the error callback NOT JWS signed', async () => {
-      // Arrange
-      const jwsSignSpy = jest.spyOn(JwsSigner.prototype, 'getSignature')
-      expect.assertions(5)
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      Http.httpRequestBase.mockImplementationOnce(() => Promise.resolve({ status: 200 }))
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      mockSpan.injectContextToHttpRequest = jest.fn().mockImplementation(() => ({
-        headers: {
-          spanHeaders: '12345',
-          'fspiop-source': mockConfig.hubName,
-          'fspiop-destination': 'dfsp2'
-        },
-        method: Enum.Http.RestMethods.PUT,
-        url: 'http://localhost:8444/payeefsp/quotes/test123/error',
-        data: {}
-      }))
-      mockSpan.audit = jest.fn()
-      const expectedOptions = {
-        method: Enum.Http.RestMethods.PUT,
-        url: 'http://localhost:8444/payeefsp/quotes/test123/error',
-        data: {},
-        headers: {
-          spanHeaders: '12345',
-          'fspiop-source': mockConfig.hubName,
-          'fspiop-destination': 'dfsp2'
-        }
-      }
-      mockConfig.jws.jwsSign = false
-      // Act
-      await bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers, mockSpan, false)
-      // Assert
-      expect(mockSpan.injectContextToHttpRequest).toBeCalledTimes(1)
-      expect(mockSpan.audit).toBeCalledTimes(1)
-      expect(jwsSignSpy).not.toHaveBeenCalled()
-      expect(Http.httpRequestBase.mock.calls[0][0].headers).not.toHaveProperty('fspiop-signature')
-      expect(Http.httpRequestBase).toBeCalledWith(expectedOptions, expect.anything())
-      jwsSignSpy.mockRestore()
-    })
-
-    it('rethrows error thrown in JwsSigner with metrics disabled', async () => {
-      // Arrange
-      expect.assertions(1)
-      const jwsSignSpy = jest.spyOn(JwsSigner.prototype, 'getSignature')
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      mockSpan.injectContextToHttpRequest = jest.fn().mockImplementation(() => ({
-        headers: {
-          spanHeaders: '12345',
-          'fspiop-source': mockConfig.hubName,
-          'fspiop-destination': 'dfsp2'
-        },
-        method: Enum.Http.RestMethods.PUT,
-        url: 'http://localhost:8444/payeefsp/quotes/test123/error',
-        data: {}
-      }))
-      mockSpan.audit = jest.fn()
-      mockConfig.jws.jwsSign = true
-      mockConfig.jws.jwsSigningKey = jwsSigningKey
-      jwsSignSpy.mockImplementationOnce(() => { throw new Error('Test Error') })
-      bulkQuotesModel.envConfig.instrumentationMetricsDisabled = true
-      // Act
-      await expect(bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers, mockSpan, true))
-        .rejects
-        .toThrowError()
-      // Assert
-      jwsSignSpy.mockRestore()
+      expect(Request.sendRequest).toBeCalledWith(expect.objectContaining({ headers: { spanHeaders: '12345' } }))
+      expect(Request.sendRequest).toBeCalledWith(expect.not.objectContaining({ span: expect.anything() }))
     })
 
     it('handles when the endpoint could not be found', async () => {
       // Arrange
       expect.assertions(2)
       bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(undefined)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
+      jest.spyOn(Request, 'sendRequest')
+      const fspiopError = ErrorHandler.ReformatFSPIOPError(new Error('Test Error'))
 
       // Act
       const action = async () => bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers, mockSpan)
 
       // Assert
       await expect(action()).rejects.toThrow('No FSPIOP_CALLBACK_URL_BULK_QUOTES found for payeefsp unable to make error callback')
-      expect(axios.request).not.toHaveBeenCalled()
+      expect(Request.sendRequest).not.toHaveBeenCalled()
     })
 
     it('handles when the endpoint could not be found with metrics disabled', async () => {
       // Arrange
-      expect.assertions(2)
+      expect.assertions(1)
       bulkQuotesModel.envConfig.instrumentationMetricsDisabled = true
       bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(undefined)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
+      const fspiopError = ErrorHandler.ReformatFSPIOPError(new Error('Test Error'))
 
       // Act
       const action = async () => bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers, mockSpan)
 
       // Assert
       await expect(action()).rejects.toThrow('No FSPIOP_CALLBACK_URL_BULK_QUOTES found for payeefsp unable to make error callback')
-      expect(axios.request).not.toHaveBeenCalled()
     })
 
-    it('handles a http exception', async () => {
-      // Arrange
-      expect.assertions(2)
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      Http.httpRequestBase.mockImplementationOnce(() => { throw new Error('HTTP test error') })
+    it.each([
+      ['DESTINATION_COMMUNICATION_ERROR', ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR],
+      ['ID_NOT_FOUND (downstream 404)', ErrorHandler.Enums.FSPIOPErrorCodes.ID_NOT_FOUND]
+    ])('propagates the %s error classified by sendRequest', async (_, errorCode) => {
+      // central-services-shared sendRequest classifies HTTP/network failures into FSPIOP errors;
+      // sendErrorCallback propagates them unchanged
+      expect.assertions(1)
+      const fspiopError = arrangeSendErrorCallback({ rejectWith: ErrorHandler.CreateFSPIOPError(errorCode, 'callback failed') })
 
-      // Act
       const action = async () => bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers)
 
-      // Assert
-      await expect(action()).rejects.toThrow('network error in sendErrorCallback: HTTP test error')
-      expect(Http.httpRequestBase).toHaveBeenCalledTimes(1)
+      await expect(action()).rejects.toHaveProperty('apiErrorCode.code', errorCode.code)
     })
 
-    it('handles a http bad status code', async () => {
+    it('rethrows the error and finishes the span when metrics are disabled', async () => {
       // Arrange
-      expect.assertions(2)
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      Http.httpRequestBase.mockReturnValueOnce({
-        status: Enum.Http.ReturnCodes.BADREQUEST.CODE
-      })
-
-      // Act
-      const action = async () => bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers)
-
-      // Assert
-      await expect(action()).rejects.toThrow('Got non-success response sending error callback')
-      expect(Http.httpRequestBase).toHaveBeenCalledTimes(1)
-    })
-
-    it('handles a http bad status code with metrics disabled', async () => {
-      // Arrange
-      expect.assertions(2)
+      expect.assertions(3)
       bulkQuotesModel.envConfig.instrumentationMetricsDisabled = true
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      Http.httpRequestBase.mockReturnValueOnce({
-        status: Enum.Http.ReturnCodes.BADREQUEST.CODE
-      })
+      const fspiopError = arrangeSendErrorCallback({ rejectWith: new Error('HTTP test error') })
+      mockSpan.injectContextToHttpRequest = jest.fn(opts => opts)
+      mockSpan.audit = jest.fn()
 
       // Act
-      const action = async () => bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers)
+      const action = async () => bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers, mockSpan)
 
       // Assert
-      await expect(action()).rejects.toThrow('Got non-success response sending error callback')
-      expect(Http.httpRequestBase).toHaveBeenCalledTimes(1)
-    })
-
-    it('propagates FSPIOP errorInformation from HTTP 4xx response', async () => {
-      // Arrange
-      expect.assertions(1)
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      const axiosError = new Error('Request failed with status code 400')
-      axiosError.response = {
-        status: 400,
-        data: { errorInformation: { errorCode: '3100', errorDescription: 'Generic validation error' } }
-      }
-      Http.httpRequestBase.mockRejectedValueOnce(axiosError)
-
-      // Act
-      const action = async () => bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers)
-
-      // Assert
-      await expect(action()).rejects.toThrow('Generic validation error')
-    })
-
-    it('handles HTTP 4xx without errorInformation as CLIENT_ERROR', async () => {
-      // Arrange
-      expect.assertions(1)
-      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.payeefsp)
-      Util.generateRequestHeaders.mockReturnValueOnce({})
-      const error = new Error('Test Error')
-      const fspiopError = ErrorHandler.ReformatFSPIOPError(error)
-      const axiosError = new Error('Request failed with status code 400')
-      axiosError.response = { status: 400, data: {} }
-      Http.httpRequestBase.mockRejectedValueOnce(axiosError)
-
-      // Act
-      const action = async () => bulkQuotesModel.sendErrorCallback('payeefsp', fspiopError, mockData.bulkQuoteId, mockData.headers)
-
-      // Assert
-      await expect(action()).rejects.toThrow('client error in sendErrorCallback')
+      await expect(action()).rejects.toThrow('HTTP test error')
+      expect(mockSpan.error).toBeCalledTimes(1)
+      expect(mockSpan.finish).toBeCalledTimes(1)
     })
   })
 

@@ -20,6 +20,7 @@
  optionally within square brackets <email>.
 
  * Mojaloop Foundation
+ - Yong Zhuo Yu <yongzhuoyu@gmail.com>
  * Eugen Klymniuk <eugen.klymniuk@infitx.com>
 
  --------------
@@ -59,6 +60,64 @@ describe('BaseQuotesModel Tests -->', () => {
     const [errMessage, meta] = logErrorSpy.mock.lastCall
     expect(errMessage).toBe('error initializing metrics in BaseQuotesModel: ')
     expect(meta.stack).toBe(error.stack)
+  })
+
+  describe('sendCallbackRequest', () => {
+    const makeOpts = (fspiopSource) => ({
+      method: 'PUT',
+      url: 'http://localhost:8444/payeefsp/quotes/q1/error',
+      data: { errorInformation: { errorCode: '3100' } },
+      headers: { 'fspiop-source': fspiopSource, 'fspiop-destination': 'payeefsp' }
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    test('should map the request options onto sendRequest params, without a span', async () => {
+      const model = new BaseQuotesModel(deps)
+      const opts = makeOpts('payerfsp')
+      jest.spyOn(Util.Request, 'sendRequest').mockResolvedValue({ status: 200 })
+
+      await expect(model.sendCallbackRequest(opts)).resolves.toEqual({ status: 200 })
+
+      const [args] = Util.Request.sendRequest.mock.calls[0]
+      expect(args).toEqual({
+        url: opts.url,
+        method: opts.method,
+        headers: opts.headers,
+        payload: opts.data,
+        jwsSigner: undefined,
+        hubNameRegex: model.envConfig.hubNameRegex,
+        ...model.getSendRequestHeaderOptions(opts.headers)
+      })
+      expect(args).not.toHaveProperty('span')
+    })
+
+    test.each([
+      ['should pass a jwsSigner when JWS signing is on and the source is the hub', true, true],
+      ['should not pass a jwsSigner when JWS signing is off', false, true],
+      ['should not pass a jwsSigner when the source is not the hub', true, false]
+    ])('%s', async (_, jwsSign, isHubSource) => {
+      const model = new BaseQuotesModel(deps)
+      model.envConfig.jws = { ...model.envConfig.jws, jwsSign, fspiopSourceToSign: model.envConfig.hubName }
+      const signer = { getSignature: jest.fn() }
+      model.jwsSignerFactory = jest.fn(() => signer)
+      jest.spyOn(Util.Request, 'sendRequest').mockResolvedValue({ status: 200 })
+
+      await model.sendCallbackRequest(makeOpts(isHubSource ? model.envConfig.hubName : 'payerfsp'))
+
+      const [args] = Util.Request.sendRequest.mock.calls[0]
+      expect(args.jwsSigner).toBe(jwsSign && isHubSource ? signer : undefined)
+    })
+
+    test('should propagate errors from sendRequest', async () => {
+      const model = new BaseQuotesModel(deps)
+      const error = new Error('network error')
+      jest.spyOn(Util.Request, 'sendRequest').mockRejectedValue(error)
+
+      await expect(model.sendCallbackRequest(makeOpts('payerfsp'))).rejects.toBe(error)
+    })
   })
 
   describe('getSendRequestHeaderOptions', () => {

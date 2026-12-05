@@ -183,24 +183,15 @@ class BaseQuotesModel {
     return formattedHeaders
   }
 
-  addFspiopSignatureHeader (opts) {
-    const jwsSigner = this.getJwsSigner(opts.headers)
-    // If this is a switch generated message (see getJwsSigner) and not already signed, sign it
-    if (jwsSigner && !opts.headers['fspiop-signature']) {
-      this.log.verbose('Getting the JWS Signer to sign the switch generated message')
-      opts.headers['fspiop-signature'] = jwsSigner.getSignature(opts)
-    }
-  }
-
   /**
    * Returns a JWS signer when JWS signing is enabled and the message is switch-generated
-   * (i.e. the 'fspiop-source' is the hub), otherwise undefined. Used both to sign inline
-   * (addFspiopSignatureHeader) and to hand to central-services-shared sendRequest, which
-   * signs after transformHeaders.
+   * (i.e. the 'fspiop-source' is the hub), otherwise undefined. It is handed to
+   * central-services-shared sendRequest, which signs after transformHeaders. Do not pre-sign:
+   * transformHeaders strips an existing fspiop-signature when the source is the hub.
    */
   getJwsSigner (headers) {
     const { jws } = this.envConfig
-    if (jws?.jwsSign && headers?.['fspiop-source'] === jws.fspiopSourceToSign) {
+    if (jws?.jwsSign && getHeaderValue(headers, Enum.Http.Headers.FSPIOP.SOURCE) === jws.fspiopSourceToSign) {
       return this.jwsSignerFactory(jws.jwsSigningKey, this.log.child())
     }
     return undefined
@@ -225,6 +216,26 @@ class BaseQuotesModel {
       apiType: this.libUtil.isIso20022ApiRequest(headers) ? API_TYPES.iso20022 : API_TYPES.fspiop,
       protocolVersions: { content: CONTENT.DEFAULT, accept: ACCEPT.DEFAULT }
     }
+  }
+
+  /**
+   * Sends a callback through central-services-shared sendRequest (mojaloop/project#4444).
+   * - JWS: the signer is passed in, so sendRequest signs AFTER transformHeaders (which strips a
+   *   pre-added fspiop-signature when the source is the hub), instead of pre-signing.
+   * - span: not passed, because callers already inject span context and audit via
+   *   injectSpanContext; passing it would emit a duplicate egress audit event.
+   * @param {{ url: string, method: string, headers: Object, data: Object }} opts
+   */
+  async sendCallbackRequest (opts) {
+    return Util.Request.sendRequest({
+      url: opts.url,
+      headers: opts.headers,
+      method: opts.method,
+      payload: opts.data,
+      jwsSigner: this.getJwsSigner(opts.headers),
+      hubNameRegex: this.envConfig.hubNameRegex,
+      ...this.getSendRequestHeaderOptions(opts.headers)
+    })
   }
 
   injectSpanContext (span, requestOpts, operationName, tags = {}) {
