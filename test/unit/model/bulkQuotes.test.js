@@ -557,6 +557,16 @@ describe('BulkQuotesModel', () => {
         .rejects
         .toHaveProperty('apiErrorCode.code', ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_FSP_ERROR.code)
     })
+    it('should pass the span to sendErrorCallback when participant endpoint is not found', async () => {
+      bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(undefined)
+      bulkQuotesModel.sendErrorCallback = jest.fn().mockResolvedValue(undefined)
+
+      await bulkQuotesModel.forwardBulkQuoteUpdate(mockData.headers, mockData.bulkQuoteId, mockData.bulkQuoteUpdate, mockChildSpan)
+
+      expect(bulkQuotesModel.sendErrorCallback).toHaveBeenCalledWith(
+        mockData.headers['fspiop-source'], expect.anything(), mockData.bulkQuoteId, mockData.headers, mockChildSpan, true
+      )
+    })
     it('should not use spans when undefined and should throw when participant endpoint is invalid', async () => {
       expect.assertions(3)
 

@@ -213,7 +213,7 @@ class BulkQuotesModel extends BaseQuotesModel {
         // make an error callback to the initiator
         const fspiopError = ErrorHandler.CreateFSPIOPError(ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_FSP_ERROR, `No FSPIOP_CALLBACK_URL_BULK_QUOTES found for quote ${bulkQuoteId} PAYER party`, null, source)
         step = 'sendErrorCallback-2'
-        return this.sendErrorCallback(source, fspiopError, bulkQuoteId, headers, true)
+        return this.sendErrorCallback(source, fspiopError, bulkQuoteId, headers, span, true)
       }
 
       const fullCallbackUrl = `${endpoint}/bulkQuotes/${bulkQuoteId}`

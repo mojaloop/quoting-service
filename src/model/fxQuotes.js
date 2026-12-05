@@ -749,6 +749,7 @@ class FxQuotesModel extends BaseQuotesModel {
 
       step = 'sendRequest-2'
       const res = await super.sendCallbackRequest(opts)
+      histTimer({ success: true, queryName: 'sendErrorCallback' })
       log.verbose('got errorCallback response with statusCode:', { statusCode: res.status })
     } catch (err) {
       histTimer({ success: false, queryName: 'sendErrorCallback' })

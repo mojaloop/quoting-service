@@ -805,6 +805,17 @@ describe('FxQuotesModel Tests -->', () => {
       expect(args.jwsSigner).toBeUndefined()
     })
 
+    test('should record a successful error callback in the histogram', async () => {
+      const histTimer = jest.fn()
+      jest.spyOn(Metrics, 'getHistogram').mockReturnValue({ startTimer: () => histTimer })
+      arrangeModel()
+
+      await fxQuotesModel.sendErrorCallback(headers['fspiop-source'], makeFspiopError(), conversionRequestId, headers, childSpan, false)
+
+      expect(histTimer).toHaveBeenCalledTimes(1)
+      expect(histTimer).toHaveBeenCalledWith({ success: true, queryName: 'sendErrorCallback' })
+    })
+
     test('should forward the original payload when provided', async () => {
       arrangeModel()
       const originalPayload = { errorInformation: { errorCode: '3100', errorDescription: 'from payee' } }
