@@ -18,6 +18,7 @@
     "GHSA-r7fv-28h4-cvq7",
     "GHSA-253c-mchw-3w2r",
     "GHSA-cv27-6wvh-8x7j",
-    "GHSA-x3q4-9hxx-gx8m"
+    "GHSA-x3q4-9hxx-gx8m",
+    "GHSA-c6wh-w8c3-cv3g" // glob@7 via jest 29 / rimraf 3 (dev-only); fix is glob 14, which rimraf 3's callback API cannot use
   ]
 }
