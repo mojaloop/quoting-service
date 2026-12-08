@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [17.15.2](https://github.com/mojaloop/quoting-service/compare/v17.15.1...v17.15.2) (2026-12-08)
+
+
+### Chore
+
+* **sbom:** update sbom [skip ci] ([38213d0](https://github.com/mojaloop/quoting-service/commit/38213d02fa7cbc99ea7c40f68cfb63a8eeca17fa))
+
+
+### Refactors
+
+* **quotes:** use central-services-shared sendRequest in fxQuotes and bulkQuotes error callbacks ([#493](https://github.com/mojaloop/quoting-service/issues/493)) ([1040f4b](https://github.com/mojaloop/quoting-service/commit/1040f4bef7e21aac7fed8b0204d3ab006b47112d)), closes [mojaloop/project#4444](https://github.com/mojaloop/project/issues/4444) [#479](https://github.com/mojaloop/quoting-service/issues/479) [#479](https://github.com/mojaloop/quoting-service/issues/479)
+* **quotes:** use central-services-shared sendRequest in sendErrorCallback ([#479](https://github.com/mojaloop/quoting-service/issues/479)) ([7364153](https://github.com/mojaloop/quoting-service/commit/736415394aef3ad94ad0208efbfff7d2462bdf2d)), closes [mojaloop/project#4444](https://github.com/mojaloop/project/issues/4444)
+
 ### [17.15.1](https://github.com/mojaloop/quoting-service/compare/v17.15.0...v17.15.1) (2026-11-23)
 
 
