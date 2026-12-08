@@ -46,7 +46,6 @@ const getHeaderValue = (headers, name) => {
  * @prop {Object} envConfig
  * @prop {Object} log
  * @prop {JwsSignerFactory} jwsSignerFactory
- * @prop {Function} httpRequest
  * @prop {Object} libUtil
  * @prop {RulesEngine} rulesEngine
  * @prop {Array<Rule>} rules
@@ -62,7 +61,6 @@ class BaseQuotesModel {
     this.proxyClient = deps.proxyClient
     this.requestId = deps.requestId
     this.envConfig = deps.envConfig
-    this.httpRequest = deps.httpRequest // todo: QuotesModel doesn't use httpRequest
     this.log = deps.log.child({
       component: this.constructor.name,
       requestId: deps.requestId
@@ -219,14 +217,18 @@ class BaseQuotesModel {
   }
 
   /**
-   * Sends a callback through central-services-shared sendRequest (mojaloop/project#4444).
+   * Sends an outbound FSPIOP/ISO request (forwarded request or callback) through
+   * central-services-shared sendRequest (mojaloop/project#4444).
    * - JWS: the signer is passed in, so sendRequest signs AFTER transformHeaders (which strips a
-   *   pre-added fspiop-signature when the source is the hub), instead of pre-signing.
+   *   pre-added fspiop-signature when the source is the hub), instead of pre-signing. It is only
+   *   created when the hub is the source; forwarded DFSP messages keep their own signature.
    * - span: not passed, because callers already inject span context and audit via
    *   injectSpanContext; passing it would emit a duplicate egress audit event.
-   * @param {{ url: string, method: string, headers: Object, data: Object }} opts
+   * - timeout: this service's HTTP_REQUEST_TIMEOUT_MS, rather than the shared library's own
+   *   SHARED_HTTP_REQUEST_TIMEOUT_MS.
+   * @param {{ url: string, method: string, headers: Object, data?: Object }} opts
    */
-  async sendCallbackRequest (opts) {
+  async sendFspiopRequest (opts) {
     return Util.Request.sendRequest({
       url: opts.url,
       headers: opts.headers,
@@ -234,6 +236,7 @@ class BaseQuotesModel {
       payload: opts.data,
       jwsSigner: this.getJwsSigner(opts.headers),
       hubNameRegex: this.envConfig.hubNameRegex,
+      axiosRequestOptionsOverride: { timeout: this.envConfig.httpRequestTimeoutMs },
       ...this.getSendRequestHeaderOptions(opts.headers)
     })
   }

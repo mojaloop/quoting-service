@@ -62,7 +62,7 @@ describe('FxQuotesModel Tests -->', () => {
   let proxyClient
   let requestId
   let envConfig
-  let httpRequest
+  let sendRequest
   let log
   let deps
 
@@ -82,9 +82,9 @@ describe('FxQuotesModel Tests -->', () => {
     proxyClient = fxQuoteMocks.proxyClient()
     requestId = randomUUID()
     envConfig = new Config()
-    httpRequest = jest.fn().mockResolvedValue({ status: 200 })
+    sendRequest = jest.spyOn(Request, 'sendRequest').mockResolvedValue({ status: 200 })
     log = logger.child({ test: 'fxQuotesModel' })
-    deps = createDeps({ db, proxyClient, requestId, envConfig, httpRequest, log })
+    deps = createDeps({ db, proxyClient, requestId, envConfig, log })
 
     headers = fxQuoteMocks.headers()
     request = fxQuoteMocks.fxQuoteRequest()
@@ -108,7 +108,6 @@ describe('FxQuotesModel Tests -->', () => {
       expect(fxQuotesModel.proxyClient).toBe(proxyClient)
       expect(fxQuotesModel.requestId).toBe(requestId)
       expect(fxQuotesModel.envConfig).toEqual(envConfig)
-      expect(fxQuotesModel.httpRequest).toEqual(httpRequest)
       expect(fxQuotesModel.log).toBeDefined()
     })
   })
@@ -270,12 +269,13 @@ describe('FxQuotesModel Tests -->', () => {
         'FSPIOP-Destination': headers['fspiop-destination'],
         Date: headers.date
       }
-      expect(httpRequest).toHaveBeenCalledWith({
+      expect(sendRequest).toHaveBeenCalledWith(expect.objectContaining({
         headers: expectedHeaders,
         method: ENUM.Http.RestMethods.POST,
         url: `${mockEndpoint}${ENUM.EndPoints.FspEndpointTemplates.FX_QUOTES_POST}`,
-        data: expect.objectContaining(request)
-      }, headers['fspiop-source'])
+        payload: expect.objectContaining(request),
+        source: headers['fspiop-source']
+      }))
     })
 
     test('should forward quote request to proxy', async () => {
@@ -292,7 +292,7 @@ describe('FxQuotesModel Tests -->', () => {
       fxQuotesModel = new FxQuotesModel(deps)
       await expect(fxQuotesModel.forwardFxQuoteRequest(headers, request, request, childSpan)).resolves.toBeUndefined()
 
-      expect(httpRequest).toBeCalled()
+      expect(sendRequest).toBeCalled()
       expect(proxyClient.lookupProxyByDfspId).toBeCalledTimes(1)
       expect(db.getParticipantEndpoint).toBeCalledTimes(2)
       expect(db.getParticipantEndpoint).toHaveBeenNthCalledWith(1, destination, endpointType)
@@ -300,7 +300,7 @@ describe('FxQuotesModel Tests -->', () => {
     })
 
     test('should format error thrown and re-throw', async () => {
-      httpRequest.mockRejectedValue(new Error('HTTP Error'))
+      sendRequest.mockRejectedValue(new Error('HTTP Error'))
 
       fxQuotesModel = new FxQuotesModel(deps)
       fxQuotesModel._getParticipantEndpoint = jest.fn().mockResolvedValue(undefined)
@@ -408,7 +408,7 @@ describe('FxQuotesModel Tests -->', () => {
 
       await expect(fxQuotesModel.forwardFxQuoteUpdate(headers, conversionRequestId, updateRequest, updateRequest, childSpan)).resolves.toBeUndefined()
 
-      expect(httpRequest).toHaveBeenCalledWith({
+      expect(sendRequest).toHaveBeenCalledWith(expect.objectContaining({
         headers: {
           'Content-Type': headers['content-type'],
           'FSPIOP-Source': headers['fspiop-source'],
@@ -417,8 +417,9 @@ describe('FxQuotesModel Tests -->', () => {
         },
         method: ENUM.Http.RestMethods.PUT,
         url: `${mockEndpoint}/fxQuotes/${conversionRequestId}`,
-        data: expect.objectContaining(updateRequest)
-      }, headers['fspiop-source'])
+        payload: expect.objectContaining(updateRequest),
+        source: headers['fspiop-source']
+      }))
     })
 
     test('should send error callback if no endpoint found', async () => {
@@ -428,11 +429,11 @@ describe('FxQuotesModel Tests -->', () => {
 
       await expect(fxQuotesModel.forwardFxQuoteUpdate(headers, updateRequest.conversionRequestId, updateRequest, updateRequest, childSpan)).resolves.toBeUndefined()
       expect(fxQuotesModel.sendErrorCallback).toBeCalledWith(headers['fspiop-source'], expect.any(Error), updateRequest.conversionRequestId, headers, childSpan, true)
-      expect(httpRequest).not.toBeCalled()
+      expect(sendRequest).not.toBeCalled()
     })
 
     test('should format error thrown and re-throw', async () => {
-      deps.httpRequest = jest.fn().mockRejectedValue(new Error('HTTP Error'))
+      sendRequest.mockRejectedValue(new Error('HTTP Error'))
 
       fxQuotesModel = new FxQuotesModel(deps)
       fxQuotesModel._getParticipantEndpoint = jest.fn().mockResolvedValue(mockEndpoint)
@@ -442,7 +443,7 @@ describe('FxQuotesModel Tests -->', () => {
     })
 
     test('should rethrow error if metrics is disabled', async () => {
-      deps.httpRequest = jest.fn().mockRejectedValue(new Error('HTTP Error'))
+      sendRequest.mockRejectedValue(new Error('HTTP Error'))
 
       fxQuotesModel = new FxQuotesModel(deps)
       fxQuotesModel._getParticipantEndpoint = jest.fn().mockResolvedValue(mockEndpoint)
@@ -484,7 +485,7 @@ describe('FxQuotesModel Tests -->', () => {
 
       await expect(fxQuotesModel.forwardFxQuoteGet(headers, conversionRequestId, childSpan)).resolves.toBeUndefined()
 
-      expect(httpRequest).toHaveBeenCalledWith({
+      expect(sendRequest).toHaveBeenCalledWith(expect.objectContaining({
         headers: {
           Accept: headers.accept,
           'Content-Type': headers['content-type'],
@@ -493,8 +494,9 @@ describe('FxQuotesModel Tests -->', () => {
           Date: headers.date
         },
         method: ENUM.Http.RestMethods.GET,
-        url: `${mockEndpoint}/fxQuotes/${conversionRequestId}`
-      }, headers['fspiop-source'])
+        url: `${mockEndpoint}/fxQuotes/${conversionRequestId}`,
+        source: headers['fspiop-source']
+      }))
     })
 
     test('should format error thrown and re-throw', async () => {

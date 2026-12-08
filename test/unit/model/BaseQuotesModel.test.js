@@ -40,14 +40,12 @@ describe('BaseQuotesModel Tests -->', () => {
   let db
   let proxyClient
   let requestId
-  let httpRequest
 
   beforeEach(() => {
     db = fxQuoteMocks.db()
     proxyClient = fxQuoteMocks.proxyClient()
     requestId = randomUUID()
-    httpRequest = jest.fn().mockResolvedValue({ status: 200 })
-    deps = createDeps({ db, proxyClient, requestId, httpRequest })
+    deps = createDeps({ db, proxyClient, requestId })
   })
 
   test('should catch and log error if Metrics.getCounter fails', async () => {
@@ -62,7 +60,7 @@ describe('BaseQuotesModel Tests -->', () => {
     expect(meta.stack).toBe(error.stack)
   })
 
-  describe('sendCallbackRequest', () => {
+  describe('sendFspiopRequest', () => {
     const makeOpts = (fspiopSource) => ({
       method: 'PUT',
       url: 'http://localhost:8444/payeefsp/quotes/q1/error',
@@ -79,7 +77,7 @@ describe('BaseQuotesModel Tests -->', () => {
       const opts = makeOpts('payerfsp')
       jest.spyOn(Util.Request, 'sendRequest').mockResolvedValue({ status: 200 })
 
-      await expect(model.sendCallbackRequest(opts)).resolves.toEqual({ status: 200 })
+      await expect(model.sendFspiopRequest(opts)).resolves.toEqual({ status: 200 })
 
       const [args] = Util.Request.sendRequest.mock.calls[0]
       expect(args).toEqual({
@@ -89,9 +87,32 @@ describe('BaseQuotesModel Tests -->', () => {
         payload: opts.data,
         jwsSigner: undefined,
         hubNameRegex: model.envConfig.hubNameRegex,
+        axiosRequestOptionsOverride: { timeout: model.envConfig.httpRequestTimeoutMs },
         ...model.getSendRequestHeaderOptions(opts.headers)
       })
       expect(args).not.toHaveProperty('span')
+    })
+
+    test('should use this service\'s HTTP request timeout, not the shared library default', async () => {
+      const model = new BaseQuotesModel(deps)
+      model.envConfig.httpRequestTimeoutMs = 1234
+      jest.spyOn(Util.Request, 'sendRequest').mockResolvedValue({ status: 200 })
+
+      await model.sendFspiopRequest(makeOpts('payerfsp'))
+
+      expect(Util.Request.sendRequest.mock.calls[0][0].axiosRequestOptionsOverride).toEqual({ timeout: 1234 })
+    })
+
+    test('should send a GET without a payload', async () => {
+      const model = new BaseQuotesModel(deps)
+      jest.spyOn(Util.Request, 'sendRequest').mockResolvedValue({ status: 202 })
+      const { data, ...getOpts } = { ...makeOpts('payerfsp'), method: 'GET' }
+
+      await model.sendFspiopRequest(getOpts)
+
+      const [args] = Util.Request.sendRequest.mock.calls[0]
+      expect(args.method).toBe('GET')
+      expect(args.payload).toBeUndefined()
     })
 
     test.each([
@@ -105,7 +126,7 @@ describe('BaseQuotesModel Tests -->', () => {
       model.jwsSignerFactory = jest.fn(() => signer)
       jest.spyOn(Util.Request, 'sendRequest').mockResolvedValue({ status: 200 })
 
-      await model.sendCallbackRequest(makeOpts(isHubSource ? model.envConfig.hubName : 'payerfsp'))
+      await model.sendFspiopRequest(makeOpts(isHubSource ? model.envConfig.hubName : 'payerfsp'))
 
       const [args] = Util.Request.sendRequest.mock.calls[0]
       expect(args.jwsSigner).toBe(jwsSign && isHubSource ? signer : undefined)
@@ -116,7 +137,7 @@ describe('BaseQuotesModel Tests -->', () => {
       const error = new Error('network error')
       jest.spyOn(Util.Request, 'sendRequest').mockRejectedValue(error)
 
-      await expect(model.sendCallbackRequest(makeOpts('payerfsp'))).rejects.toBe(error)
+      await expect(model.sendFspiopRequest(makeOpts('payerfsp'))).rejects.toBe(error)
     })
   })
 

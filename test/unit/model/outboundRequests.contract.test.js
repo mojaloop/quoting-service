@@ -27,10 +27,11 @@
 
 'use strict'
 
-// Contract tests for the models' sendErrorCallback with NO module mocks: real header builders,
-// real central-services-shared sendRequest (incl. transformHeaders) and a local HTTP server that
-// records what actually goes over the wire. The mocked unit tests cannot catch mismatches between
-// this service's headers and what sendRequest expects (see mojaloop/project#4444).
+// Contract tests for the models' outbound requests (error callbacks and forwarded DFSP messages) with
+// NO module mocks: real header builders, real central-services-shared sendRequest (incl.
+// transformHeaders) and a local HTTP server that records what actually goes over the wire. The
+// mocked unit tests cannot catch mismatches between this service's headers and what sendRequest
+// expects or rewrites (see mojaloop/project#4444).
 
 const http = require('node:http')
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
@@ -42,10 +43,11 @@ const { createDeps } = require('#src/model/deps')
 const contentType = (resource, isIso, version) =>
   `application/vnd.interoperability${isIso ? '.iso20022' : ''}.${resource}+json;version=${version}`
 
-describe('sendErrorCallback contract (real sendRequest) -->', () => {
+describe('outbound requests contract (real sendRequest) -->', () => {
   let server
   let baseUrl
   let received
+  let respondWith
 
   beforeAll(async () => {
     server = http.createServer((req, res) => {
@@ -53,8 +55,8 @@ describe('sendErrorCallback contract (real sendRequest) -->', () => {
       req.on('data', chunk => { body += chunk })
       req.on('end', () => {
         received.push({ method: req.method, url: req.url, headers: req.headers, body: body ? JSON.parse(body) : undefined })
-        res.writeHead(200)
-        res.end()
+        res.writeHead(respondWith.status, { 'content-type': 'application/json' })
+        res.end(respondWith.body ? JSON.stringify(respondWith.body) : undefined)
       })
     })
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -67,6 +69,7 @@ describe('sendErrorCallback contract (real sendRequest) -->', () => {
 
   beforeEach(() => {
     received = []
+    respondWith = { status: 200 }
   })
 
   const makeModel = (Model) => {
@@ -145,6 +148,80 @@ describe('sendErrorCallback contract (real sendRequest) -->', () => {
       expect(received[0].url).toBe('/bulkQuotes/bulk-1/error')
       expect(received[0].headers['fspiop-source']).toBe(modifyHeaders ? model.envConfig.hubName : 'greenbank')
       expect(received[0].body.errorInformation.errorCode).toBe('3100')
+    })
+  })
+
+  describe('forwarded DFSP messages', () => {
+    // a DFSP's own message as the handler receives it, including its signature, URI and method
+    const dfspHeaders = (ct, method = 'POST') => ({
+      ...incomingHeaders(ct),
+      'fspiop-signature': '{"signature":"greenbank-signature","protectedHeader":"greenbank-protected"}',
+      'fspiop-uri': '/test-uri',
+      'fspiop-http-method': method
+    })
+    const payload = { id: 'payload-from-greenbank', amount: { currency: 'USD', amount: '100' } }
+
+    describe.each([
+      ['QuotesModel.forwardQuoteRequest', QuotesModel, 'quotes', 'POST', '/quotes', (m, h) => m.forwardQuoteRequest(h, { quoteId: 'q-1' }, payload)],
+      ['QuotesModel.forwardQuoteUpdate', QuotesModel, 'quotes', 'PUT', '/quotes/q-1', (m, h) => m.forwardQuoteUpdate(h, 'q-1', payload)],
+      ['QuotesModel.forwardQuoteGet', QuotesModel, 'quotes', 'GET', '/quotes/q-1', (m, h) => m.forwardQuoteGet(h, 'q-1')],
+      ['FxQuotesModel.forwardFxQuoteRequest', FxQuotesModel, 'fxQuotes', 'POST', '/fxQuotes', (m, h) => m.forwardFxQuoteRequest(h, { conversionRequestId: 'c-1' }, payload)],
+      ['FxQuotesModel.forwardFxQuoteUpdate', FxQuotesModel, 'fxQuotes', 'PUT', '/fxQuotes/c-1', (m, h) => m.forwardFxQuoteUpdate(h, 'c-1', payload, payload)],
+      ['FxQuotesModel.forwardFxQuoteGet', FxQuotesModel, 'fxQuotes', 'GET', '/fxQuotes/c-1', (m, h) => m.forwardFxQuoteGet(h, 'c-1')],
+      ['BulkQuotesModel.forwardBulkQuoteRequest', BulkQuotesModel, 'bulkQuotes', 'POST', '/bulkQuotes', (m, h) => m.forwardBulkQuoteRequest(h, 'b-1', payload)],
+      ['BulkQuotesModel.forwardBulkQuoteUpdate', BulkQuotesModel, 'bulkQuotes', 'PUT', '/bulkQuotes/b-1', (m, h) => m.forwardBulkQuoteUpdate(h, 'b-1', payload)],
+      ['BulkQuotesModel.forwardBulkQuoteGet', BulkQuotesModel, 'bulkQuotes', 'GET', '/bulkQuotes/b-1', (m, h) => m.forwardBulkQuoteGet(h, 'b-1')]
+    ])('%s', (_, Model, resource, method, path, forward) => {
+      test('should deliver the DFSP message unchanged: body, content-type, signature and FSPIOP headers', async () => {
+        const model = makeModel(Model)
+        const headers = dfspHeaders(contentType(resource, false, model.envConfig.protocolVersions.CONTENT.DEFAULT), method)
+
+        await forward(model, headers)
+
+        expect(received).toHaveLength(1)
+        const [req] = received
+        expect(req.method).toBe(method)
+        expect(req.url).toBe(path)
+        expect(req.body).toEqual(method === 'GET' ? undefined : payload)
+        expect(req.headers['content-type']).toBe(headers['content-type'])
+        expect(req.headers['fspiop-signature']).toBe(headers['fspiop-signature'])
+        expect(req.headers['fspiop-uri']).toBe(headers['fspiop-uri'])
+        expect(req.headers['fspiop-http-method']).toBe(headers['fspiop-http-method'])
+        expect(req.headers.date).toBe(headers.date)
+        expect(req.headers['fspiop-source']).toBe('greenbank')
+        expect(req.headers['fspiop-destination']).toBe('pinkbank')
+        // the API spec forbids Accept on PUT callbacks
+        expect(req.headers.accept).toBe(method === 'PUT' ? undefined : headers.accept)
+      })
+
+      test('should propagate the downstream FSPIOP error unchanged', async () => {
+        const model = makeModel(Model)
+        respondWith = { status: 400, body: { errorInformation: { errorCode: '3101', errorDescription: 'Malformed syntax' } } }
+
+        await expect(forward(model, dfspHeaders(contentType(resource, false, model.envConfig.protocolVersions.CONTENT.DEFAULT), method)))
+          .rejects.toHaveProperty('apiErrorCode.code', '3101')
+      })
+    })
+
+    test.each([
+      ['QuotesModel', QuotesModel, 'quotes', (m, h) => m.forwardQuoteRequest(h, { quoteId: 'q-iso' }, payload)],
+      ['FxQuotesModel', FxQuotesModel, 'fxQuotes', (m, h) => m.forwardFxQuoteRequest(h, { conversionRequestId: 'c-iso' }, payload)]
+    ])('%s should keep the DFSP\'s ISO 20022 content-type on a forwarded request', async (_, Model, resource, forward) => {
+      const model = makeModel(Model)
+      const headers = dfspHeaders(contentType(resource, true, '2.0'))
+
+      await forward(model, headers)
+
+      expect(received[0].headers['content-type']).toBe(headers['content-type'])
+    })
+
+    test('should pass extra rule-added headers through on a forwarded quote request', async () => {
+      const model = makeModel(QuotesModel)
+      const headers = dfspHeaders(contentType('quotes', false, model.envConfig.protocolVersions.CONTENT.DEFAULT))
+
+      await model.forwardQuoteRequest(headers, { quoteId: 'q-2' }, payload, undefined, { 'fspiop-proxy': 'proxyA' })
+
+      expect(received[0].headers['fspiop-proxy']).toBe('proxyA')
     })
   })
 })
