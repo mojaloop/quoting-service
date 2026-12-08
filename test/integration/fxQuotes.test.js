@@ -80,13 +80,17 @@ describe('POST /fxQuotes request tests --> ', () => {
     await hubClient.clearHistory()
   }
 
-  const getResponseWithRetry = async () => {
+  const getResponseWithRetry = async (condition = (result) => result.data.history.length > 0) => {
     return wrapWithRetries(() => hubClient.getHistory(),
       retryConf.remainingRetries,
       retryConf.timeout,
-      (result) => result.data.history.length > 0
+      condition
     )
   }
+
+  // The mock hub also receives the participant lookups (GET /participants/{id}) made before the
+  // forward, and lists the newest request first, so wait for the forwarded POST itself.
+  const isProxiedPost = (proxyId) => (req) => req.method === 'POST' && req.url === `/${proxyId}/fxQuotes`
 
   /**
    * Produces a POST /fxQuotes message for a dfsp that is not registered in the hub
@@ -122,11 +126,10 @@ describe('POST /fxQuotes request tests --> ', () => {
       const isOk = await Producer.produceMessage(message, topicConfig, config)
       expect(isOk).toBe(true)
 
-      response = await getResponseWithRetry()
-      expect(response.data.history.length).toBeGreaterThanOrEqual(1) // count 1 extra call to redbank
+      response = await getResponseWithRetry((result) => result.data.history.some(isProxiedPost(proxyId)))
 
       // assert that the request was received by the proxy
-      const request = response.data.history[0]
+      const request = response.data.history.find(isProxiedPost(proxyId))
       expect(request.method).toBe('POST')
       expect(request.url).toBe(`/${proxyId}/fxQuotes`)
       expect(request.body).toEqual(payload)
@@ -185,11 +188,10 @@ describe('POST /fxQuotes request tests --> ', () => {
       const isOk = await Producer.produceMessage(message, topicConfig, config)
       expect(isOk).toBe(true)
 
-      response = await getResponseWithRetry()
-      expect(response.data.history.length).toBeGreaterThanOrEqual(1) // count 1 extra call to redbank
+      response = await getResponseWithRetry((result) => result.data.history.some(isProxiedPost(proxyId)))
 
       // assert that the request was received by the proxy
-      const request = response.data.history[0]
+      const request = response.data.history.find(isProxiedPost(proxyId))
       expect(request.method).toBe('POST')
       expect(request.url).toBe(`/${proxyId}/fxQuotes`)
       expect(request.body).toEqual(payload)
