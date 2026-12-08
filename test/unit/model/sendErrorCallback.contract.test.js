@@ -1,0 +1,150 @@
+/*****
+ License
+ --------------
+ Copyright © 2020-2025 Mojaloop Foundation
+ The Mojaloop files are made available by the Mojaloop Foundation under the Apache License, Version 2.0 (the "License") and you may not use these files except in compliance with the License. You may obtain a copy of the License at
+
+ http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, the Mojaloop files are distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
+
+ Contributors
+ --------------
+ This is the official list of the Mojaloop project contributors for this file.
+ Names of the original copyright holders (individuals or organizations)
+ should be listed with a '*' in the first column. People who have
+ contributed from an organization can be listed under the organization
+ that actually holds the copyright for their contributions (see the
+ Mojaloop Foundation for an example). Those individuals should have
+ their names indented and be marked with a '-'. Email address can be added
+ optionally within square brackets <email>.
+
+ * Mojaloop Foundation
+ - Yong Zhuo Yu <yongzhuoyu@gmail.com>
+
+ --------------
+ ******/
+
+'use strict'
+
+// Contract tests for the models' sendErrorCallback with NO module mocks: real header builders,
+// real central-services-shared sendRequest (incl. transformHeaders) and a local HTTP server that
+// records what actually goes over the wire. The mocked unit tests cannot catch mismatches between
+// this service's headers and what sendRequest expects (see mojaloop/project#4444).
+
+const http = require('node:http')
+const ErrorHandler = require('@mojaloop/central-services-error-handling')
+const QuotesModel = require('#src/model/quotes')
+const FxQuotesModel = require('#src/model/fxQuotes')
+const BulkQuotesModel = require('#src/model/bulkQuotes')
+const { createDeps } = require('#src/model/deps')
+
+const contentType = (resource, isIso, version) =>
+  `application/vnd.interoperability${isIso ? '.iso20022' : ''}.${resource}+json;version=${version}`
+
+describe('sendErrorCallback contract (real sendRequest) -->', () => {
+  let server
+  let baseUrl
+  let received
+
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      let body = ''
+      req.on('data', chunk => { body += chunk })
+      req.on('end', () => {
+        received.push({ method: req.method, url: req.url, headers: req.headers, body: body ? JSON.parse(body) : undefined })
+        res.writeHead(200)
+        res.end()
+      })
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    baseUrl = `http://127.0.0.1:${server.address().port}`
+  })
+
+  afterAll(async () => {
+    await new Promise(resolve => server.close(resolve))
+  })
+
+  beforeEach(() => {
+    received = []
+  })
+
+  const makeModel = (Model) => {
+    const model = new Model(createDeps({ db: {}, requestId: 'contract-test' }))
+    model._getParticipantEndpoint = async () => baseUrl
+    return model
+  }
+
+  // headers as the handler receives them from the API via Kafka (Hapi lowercases header names)
+  const incomingHeaders = (ct) => ({
+    'content-type': ct,
+    accept: ct,
+    date: new Date().toUTCString(),
+    'fspiop-source': 'greenbank',
+    'fspiop-destination': 'pinkbank'
+  })
+  const fspiopError = () => ErrorHandler.CreateFSPIOPErrorFromErrorInformation({ errorCode: '3100', errorDescription: 'Generic validation error' })
+
+  describe.each([
+    ['QuotesModel', QuotesModel, 'quotes'],
+    ['FxQuotesModel', FxQuotesModel, 'fxQuotes']
+  ])('%s (ISO 20022 capable)', (_, Model, resource) => {
+    const isoContentType = contentType(resource, true, '2.0')
+
+    test('should forward a DFSP error unchanged (original payload and ISO content-type) when not modifying headers', async () => {
+      const model = makeModel(Model)
+      const originalPayload = { GrpHdr: { MsgId: 'ORIGINAL-MSG-ID' }, TxInfAndSts: { StsRsnInf: { Rsn: { Prtry: '3100' } } } }
+
+      await model.sendErrorCallback('pinkbank', fspiopError(), 'id-1', incomingHeaders(isoContentType), undefined, false, originalPayload)
+
+      expect(received).toHaveLength(1)
+      expect(received[0].method).toBe('PUT')
+      expect(received[0].url).toBe(`/${resource}/id-1/error`)
+      expect(received[0].body).toEqual(originalPayload)
+      expect(received[0].headers['content-type']).toBe(isoContentType)
+      expect(received[0].headers['fspiop-source']).toBe('greenbank')
+      expect(received[0].headers['fspiop-destination']).toBe('pinkbank')
+    })
+
+    test('should send a hub-generated error callback with the default (JWS disabled) config, keeping the ISO content-type', async () => {
+      const model = makeModel(Model)
+      expect(model.envConfig.jws.jwsSign).toBe(false)
+
+      await model.sendErrorCallback('greenbank', fspiopError(), 'id-2', incomingHeaders(isoContentType), undefined, true)
+
+      expect(received).toHaveLength(1)
+      expect(received[0].headers['fspiop-source']).toBe(model.envConfig.hubName)
+      expect(received[0].headers['fspiop-destination']).toBe('greenbank')
+      expect(received[0].headers['content-type']).toContain(`iso20022.${resource}+json`)
+    })
+
+    test('should send a hub-generated FSPIOP error callback with the configured content-type version', async () => {
+      const model = makeModel(Model)
+      const fspiopContentType = contentType(resource, false, model.envConfig.protocolVersions.CONTENT.DEFAULT)
+
+      await model.sendErrorCallback('greenbank', fspiopError(), 'id-3', incomingHeaders(fspiopContentType), undefined, true)
+
+      expect(received).toHaveLength(1)
+      expect(received[0].headers['content-type']).toBe(fspiopContentType)
+      expect(received[0].body.errorInformation.errorCode).toBe('3100')
+    })
+  })
+
+  describe('BulkQuotesModel (FSPIOP only)', () => {
+    test.each([
+      ['hub-generated', true, 'greenbank'],
+      ['forwarded', false, 'pinkbank']
+    ])('should deliver a %s error callback with the default (JWS disabled) config', async (_, modifyHeaders, recipient) => {
+      const model = makeModel(BulkQuotesModel)
+      const headers = incomingHeaders(contentType('bulkQuotes', false, model.envConfig.protocolVersions.CONTENT.DEFAULT))
+
+      await model.sendErrorCallback(recipient, fspiopError(), 'bulk-1', headers, undefined, modifyHeaders)
+
+      expect(received).toHaveLength(1)
+      expect(received[0].method).toBe('PUT')
+      expect(received[0].url).toBe('/bulkQuotes/bulk-1/error')
+      expect(received[0].headers['fspiop-source']).toBe(modifyHeaders ? model.envConfig.hubName : 'greenbank')
+      expect(received[0].body.errorInformation.errorCode).toBe('3100')
+    })
+  })
+})

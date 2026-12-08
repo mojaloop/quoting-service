@@ -20,6 +20,7 @@
  optionally within square brackets <email>.
 
  * Mojaloop Foundation
+ - Yong Zhuo Yu <yongzhuoyu@gmail.com>
  - Name Surname <name.surname@mojaloop.io>
 
  Initial contribution
@@ -34,13 +35,12 @@
 
 const axios = require('axios')
 
-const { Enum, Util } = require('@mojaloop/central-services-shared')
+const { Enum } = require('@mojaloop/central-services-shared')
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
 const EventSdk = require('@mojaloop/event-sdk')
 
 const LOCAL_ENUM = require('../lib/enum')
 const BaseQuotesModel = require('./BaseQuotesModel')
-const { httpRequestBase } = require('../lib/http')
 
 const reformatFSPIOPError = ErrorHandler.Factory.reformatFSPIOPError
 
@@ -213,7 +213,7 @@ class BulkQuotesModel extends BaseQuotesModel {
         // make an error callback to the initiator
         const fspiopError = ErrorHandler.CreateFSPIOPError(ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_FSP_ERROR, `No FSPIOP_CALLBACK_URL_BULK_QUOTES found for quote ${bulkQuoteId} PAYER party`, null, source)
         step = 'sendErrorCallback-2'
-        return this.sendErrorCallback(source, fspiopError, bulkQuoteId, headers, true)
+        return this.sendErrorCallback(source, fspiopError, bulkQuoteId, headers, span, true)
       }
 
       const fullCallbackUrl = `${endpoint}/bulkQuotes/${bulkQuoteId}`
@@ -416,88 +416,9 @@ class BulkQuotesModel extends BaseQuotesModel {
       }
       if (span) opts = super.injectSpanContext(span, opts, 'putBulkQuotesErrorByID', { bulkQuoteId })
 
-      let res
-      try {
-        super.addFspiopSignatureHeader(opts)
-
-        step = 'axios-request-2'
-        res = await httpRequestBase(opts, axios)
-      } catch (err) {
-        log.warn('error in axios.request:', err)
-        const extensions = err.extensions || []
-
-        // Distinguish HTTP response errors from network/connection errors
-        if (err.response) {
-          const responseData = err.response.data
-          if (responseData?.errorInformation) {
-            throw ErrorHandler.Factory.createFSPIOPErrorFromErrorInformation(responseData.errorInformation)
-          }
-          if (err.response.status >= 400 && err.response.status < 500) {
-            const fspiopError = ErrorHandler.CreateFSPIOPError(
-              ErrorHandler.Enums.FSPIOPErrorCodes.CLIENT_ERROR,
-              `client error in sendErrorCallback: ${err.message}`,
-              {
-                error: err,
-                url: fullCallbackUrl,
-                sourceFsp: fspiopSource,
-                destinationFsp: destination,
-                method: opts && opts.method,
-                request: JSON.stringify(opts, Util.getCircularReplacer())
-              },
-              fspiopSource,
-              extensions
-            )
-            if (!this.envConfig.instrumentationMetricsDisabled) {
-              this.libUtil.rethrowAndCountFspiopError(fspiopError, { operation: 'sendErrorCallback', step })
-            }
-            throw fspiopError
-          }
-        }
-
-        // True network/connection error or 5xx
-        const fspiopError = ErrorHandler.CreateFSPIOPError(
-          ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR,
-          `network error in sendErrorCallback: ${err.message}`,
-          {
-            error: err,
-            url: fullCallbackUrl,
-            sourceFsp: fspiopSource,
-            destinationFsp: destination,
-            method: opts && opts.method,
-            request: JSON.stringify(opts, Util.getCircularReplacer())
-          },
-          fspiopSource,
-          extensions
-        )
-        if (!this.envConfig.instrumentationMetricsDisabled) {
-          this.libUtil.rethrowAndCountFspiopError(fspiopError, { operation: 'sendErrorCallback', step })
-        }
-        throw fspiopError
-      }
+      step = 'sendRequest-2'
+      const res = await super.sendCallbackRequest(opts)
       log.verbose(`Error callback got response ${res.status} ${res.statusText}`)
-
-      if (res.status !== Enum.Http.ReturnCodes.OK.CODE) {
-        // Use CLIENT_ERROR for 4xx, DESTINATION_COMMUNICATION_ERROR for 5xx
-        const errorCode = (res.status >= 400 && res.status < 500)
-          ? ErrorHandler.Enums.FSPIOPErrorCodes.CLIENT_ERROR
-          : ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR
-        const fspiopError = ErrorHandler.CreateFSPIOPError(
-          errorCode,
-          'Got non-success response sending error callback', {
-            url: fullCallbackUrl,
-            sourceFsp: fspiopSource,
-            destinationFsp: destination,
-            method: opts && opts.method,
-            request: JSON.stringify(opts, Util.getCircularReplacer()),
-            response: JSON.stringify(res, Util.getCircularReplacer())
-          },
-          fspiopSource
-        )
-        if (!this.envConfig.instrumentationMetricsDisabled) {
-          this.libUtil.rethrowAndCountFspiopError(fspiopError, { operation: 'sendErrorCallback', step })
-        }
-        throw fspiopError
-      }
     } catch (err) {
       log.error('error in sendErrorCallback: ', err)
       const fspiopError = ErrorHandler.ReformatFSPIOPError(err)
