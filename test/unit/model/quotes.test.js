@@ -61,7 +61,6 @@ jest.mock('../../../src/lib/util', () => {
     rethrowAndCountFspiopError: originalUtil.rethrowAndCountFspiopError
   }
 })
-jest.mock('../../../src/lib/http')
 
 const axios = require('axios')
 axios.create = jest.fn(() => axios)
@@ -80,7 +79,6 @@ const Config = jest.requireActual('../../../src/lib/config')
 const Db = require('../../../src/data/database')
 const rules = require('../../../config/rules')
 const RulesEngine = require('../../../src/model/rulesEngine')
-const Http = require('../../../src/lib/http')
 const Util = require('../../../src/lib/util')
 const { jwsSigningKey } = require('#test/mocks')
 
@@ -344,6 +342,9 @@ describe('QuotesModel', () => {
         return {}
       })
     })
+
+    // outbound requests go through cs-shared sendRequest (via BaseQuotesModel#sendFspiopRequest)
+    jest.spyOn(Request, 'sendRequest').mockResolvedValue({ status: 200 })
 
     // some unit tests rely on specific results from some methods so we explicitly define them below
     jest.spyOn(quotesModel, 'handleRuleEvents').mockImplementation(jest.fn(() => {
@@ -1517,7 +1518,7 @@ describe('QuotesModel', () => {
       expect.assertions(3)
       mockConfig.simpleRoutingMode = false
       quotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.invalid)
-      Http.httpRequest.mockImplementationOnce(() => {
+      Request.sendRequest.mockImplementationOnce(() => {
         throw ErrorHandler.CreateFSPIOPError(
           ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR,
           'Error communicating with destination FSP',
@@ -1537,7 +1538,7 @@ describe('QuotesModel', () => {
       expect.assertions(3)
       mockConfig.simpleRoutingMode = false
       quotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.invalidResponse)
-      Http.httpRequest.mockImplementationOnce(() => {
+      Request.sendRequest.mockImplementationOnce(() => {
         throw ErrorHandler.CreateFSPIOPError(
           ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR,
           'Error communicating with destination FSP',
@@ -1990,7 +1991,7 @@ describe('QuotesModel', () => {
 
       mockConfig.simpleRoutingMode = false
       quotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.invalid)
-      Http.httpRequest.mockImplementationOnce(() => {
+      Request.sendRequest.mockImplementationOnce(() => {
         throw ErrorHandler.CreateFSPIOPError(
           ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR,
           'Error communicating with destination FSP',
@@ -2011,7 +2012,7 @@ describe('QuotesModel', () => {
 
       mockConfig.simpleRoutingMode = false
       quotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.invalidResponse)
-      Http.httpRequest.mockImplementationOnce(() => {
+      Request.sendRequest.mockImplementationOnce(() => {
         throw ErrorHandler.CreateFSPIOPError(
           ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR,
           'Error communicating with destination FSP',
@@ -2298,8 +2299,8 @@ describe('QuotesModel', () => {
       await quotesModel.forwardQuoteGet(mockData.headers, mockData.quoteId)
 
       // Assert
-      expect(Http.httpRequest).toBeCalledTimes(1)
-      expect(Http.httpRequest).toBeCalledWith(expectedOptions, mockData.headers[Enum.Http.Headers.FSPIOP.SOURCE])
+      expect(Request.sendRequest).toBeCalledTimes(1)
+      expect(Request.sendRequest).toBeCalledWith(expect.objectContaining({ url: expectedOptions.url, method: expectedOptions.method, headers: expectedOptions.headers, payload: expectedOptions.data }))
     })
 
     it('forwards the request to the payee dfsp', async () => {
@@ -2324,15 +2325,15 @@ describe('QuotesModel', () => {
       // Assert
       expect(mockSpan.injectContextToHttpRequest).toBeCalledTimes(1)
       expect(mockSpan.audit).toBeCalledTimes(1)
-      expect(Http.httpRequest).toBeCalledTimes(1)
-      expect(Http.httpRequest).toBeCalledWith(expectedOptions, mockData.headers[Enum.Http.Headers.FSPIOP.SOURCE])
+      expect(Request.sendRequest).toBeCalledTimes(1)
+      expect(Request.sendRequest).toBeCalledWith(expect.objectContaining({ url: expectedOptions.url, method: expectedOptions.method, headers: expectedOptions.headers, payload: expectedOptions.data }))
     })
 
     it('handles a http error', async () => {
       // Arrange
       expect.assertions(1)
       quotesModel._getParticipantEndpoint.mockImplementation(() => 'http://localhost:3333')
-      Http.httpRequest.mockImplementationOnce(() => { throw new Error('Test HTTP Error') })
+      Request.sendRequest.mockImplementationOnce(() => { throw new Error('Test HTTP Error') })
 
       // Act
       const action = async () => quotesModel.forwardQuoteGet(mockData.headers, mockData.quoteId)

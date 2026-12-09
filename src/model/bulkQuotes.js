@@ -150,8 +150,8 @@ class BulkQuotesModel extends BaseQuotesModel {
       log.debug('forwarding request opts:', { opts })
       if (span) opts = super.injectSpanContext(span, opts, 'postBulkQuotes', { bulkQuoteId })
 
-      step = 'httpRequest-2'
-      await this.httpRequest(opts, source)
+      step = 'sendRequest-2'
+      await super.sendFspiopRequest(opts)
       log.info('forwardBulkQuoteRequest is done')
     } catch (err) {
       log.error('error in forwardBulkQuoteRequest: ', err)
@@ -230,8 +230,8 @@ class BulkQuotesModel extends BaseQuotesModel {
       }
       if (span) opts = super.injectSpanContext(span, opts, 'putBulkQuotesByID', { bulkQuoteId })
 
-      step = 'httpRequest-3'
-      await this.httpRequest(opts, source)
+      step = 'sendRequest-3'
+      await super.sendFspiopRequest(opts)
       log.info('forwardBulkQuoteUpdate is done')
     } catch (err) {
       log.error('error in forwardBulkQuoteUpdate: ', err)
@@ -308,8 +308,8 @@ class BulkQuotesModel extends BaseQuotesModel {
       }
       if (span) opts = super.injectSpanContext(span, opts, 'getBulkQuotesByID', { bulkQuoteId })
 
-      step = 'httpRequest-2'
-      await this.httpRequest(opts, source)
+      step = 'sendRequest-2'
+      await super.sendFspiopRequest(opts)
     } catch (err) {
       log.error('error in forwardBulkQuoteGet: ', err)
       if (!this.envConfig.instrumentationMetricsDisabled) {
@@ -417,7 +417,7 @@ class BulkQuotesModel extends BaseQuotesModel {
       if (span) opts = super.injectSpanContext(span, opts, 'putBulkQuotesErrorByID', { bulkQuoteId })
 
       step = 'sendRequest-2'
-      const res = await super.sendCallbackRequest(opts)
+      const res = await super.sendFspiopRequest(opts)
       log.verbose(`Error callback got response ${res.status} ${res.statusText}`)
     } catch (err) {
       log.error('error in sendErrorCallback: ', err)

@@ -302,7 +302,7 @@ class FxQuotesModel extends BaseQuotesModel {
         })
       }
 
-      await this.httpRequest(opts, fspiopSource)
+      await super.sendFspiopRequest(opts)
       histTimer({ success: true, queryName: 'forwardFxQuoteRequest' })
     } catch (err) {
       histTimer({ success: false, queryName: 'forwardFxQuoteRequest' })
@@ -466,8 +466,8 @@ class FxQuotesModel extends BaseQuotesModel {
         })
       }
 
-      step = 'httpRequest-3'
-      await this.httpRequest(opts, fspiopSource)
+      step = 'sendRequest-3'
+      await super.sendFspiopRequest(opts)
       histTimer({ success: true, queryName: 'forwardFxQuoteUpdate' })
     } catch (err) {
       histTimer({ success: false, queryName: 'forwardFxQuoteUpdate' })
@@ -539,8 +539,8 @@ class FxQuotesModel extends BaseQuotesModel {
 
       if (span) opts = super.injectSpanContext(span, opts, 'getFxQuotesByID', { conversionRequestId })
 
-      step = 'httpRequest-2'
-      await this.httpRequest(opts, fspiopSource)
+      step = 'sendRequest-2'
+      await super.sendFspiopRequest(opts)
       histTimer({ success: true, queryName: 'forwardFxQuoteGet' })
     } catch (err) {
       histTimer({ success: false, queryName: 'forwardFxQuoteGet' })
@@ -748,7 +748,7 @@ class FxQuotesModel extends BaseQuotesModel {
       if (span) opts = super.injectSpanContext(span, opts, { conversionRequestId })
 
       step = 'sendRequest-2'
-      const res = await super.sendCallbackRequest(opts)
+      const res = await super.sendFspiopRequest(opts)
       histTimer({ success: true, queryName: 'sendErrorCallback' })
       log.verbose('got errorCallback response with statusCode:', { statusCode: res.status })
     } catch (err) {

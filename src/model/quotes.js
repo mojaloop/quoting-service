@@ -47,7 +47,6 @@ const Metrics = require('@mojaloop/central-services-metrics')
 const LOCAL_ENUM = require('../lib/enum')
 const dto = require('../lib/dto')
 
-const { httpRequest } = require('../lib/http')
 const { RESOURCES } = require('../constants')
 const BaseQuotesModel = require('./BaseQuotesModel')
 
@@ -459,8 +458,8 @@ class QuotesModel extends BaseQuotesModel {
       }
 
       log.debug('Forwarding quote request...', { opts })
-      step = 'httpRequest-2'
-      await httpRequest(opts, fspiopSource)
+      step = 'sendRequest-2'
+      await super.sendFspiopRequest(opts)
       histTimer({ success: true, queryName: 'quote_forwardQuoteRequest' })
       log.info('forwardQuoteRequest is done')
     } catch (err) {
@@ -727,7 +726,7 @@ class QuotesModel extends BaseQuotesModel {
 
       log.debug('Forwarding quote response...', { opts })
 
-      await httpRequest(opts, fspiopSource)
+      await super.sendFspiopRequest(opts)
       histTimer({ success: true, queryName: 'quote_forwardQuoteUpdate' })
       log.info('forwardQuoteUpdate is done')
     } catch (err) {
@@ -940,8 +939,8 @@ class QuotesModel extends BaseQuotesModel {
       log.debug('Forwarding quote get request opts: ', { opts })
       if (span) opts = super.injectSpanContext(span, opts, 'getQuotesByID', { quoteId })
 
-      step = 'httpRequest-2'
-      await httpRequest(opts, fspiopSource)
+      step = 'sendRequest-2'
+      await super.sendFspiopRequest(opts)
       histTimer({ success: true, queryName: 'quote_forwardQuoteGet' })
     } catch (err) {
       log.error('error in forwardQuoteGet:', err)
@@ -1033,7 +1032,7 @@ class QuotesModel extends BaseQuotesModel {
       if (span) opts = super.injectSpanContext(span, opts, { quoteId })
 
       step = 'sendRequest-2'
-      const res = await super.sendCallbackRequest(opts)
+      const res = await super.sendFspiopRequest(opts)
       histTimer({ success: true, queryName: 'quote_sendErrorCallback' })
       this.log.verbose(`callback got response: ${res.status} ${res.statusText}`)
     } catch (err) {

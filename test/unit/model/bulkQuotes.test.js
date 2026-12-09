@@ -54,7 +54,6 @@ jest.mock('../../../src/lib/util', () => {
     rethrowAndCountFspiopError: originalUtil.rethrowAndCountFspiopError
   }
 })
-jest.mock('../../../src/lib/http')
 
 const axios = require('axios')
 axios.create = jest.fn(() => axios)
@@ -70,7 +69,6 @@ const BulkQuotesModel = require('../../../src/model/bulkQuotes')
 const { createDeps } = require('../../../src/model/deps')
 const Config = jest.requireActual('../../../src/lib/config')
 const Db = require('../../../src/data/database')
-const Http = require('../../../src/lib/http')
 const Util = require('../../../src/lib/util')
 
 Metrics.setup(new Config().instrumentationMetricsConfig)
@@ -268,6 +266,9 @@ describe('BulkQuotesModel', () => {
         return {}
       })
     })
+
+    // outbound requests go through cs-shared sendRequest (via BaseQuotesModel#sendFspiopRequest)
+    jest.spyOn(Request, 'sendRequest').mockResolvedValue({ status: 200 })
   })
 
   afterEach(() => {
@@ -571,7 +572,7 @@ describe('BulkQuotesModel', () => {
       expect.assertions(3)
 
       bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.invalid)
-      Http.httpRequest.mockImplementationOnce(() => { throw ErrorHandler.CreateFSPIOPError(ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR) })
+      Request.sendRequest.mockImplementationOnce(() => { throw ErrorHandler.CreateFSPIOPError(ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR) })
 
       await expect(bulkQuotesModel.forwardBulkQuoteUpdate(mockData.headers, mockData.bulkQuoteId, mockData.bulkQuoteUpdate))
         .rejects
@@ -584,7 +585,7 @@ describe('BulkQuotesModel', () => {
       expect.assertions(3)
 
       bulkQuotesModel._getParticipantEndpoint.mockReturnValueOnce(mockData.endpoints.invalidResponse)
-      Http.httpRequest.mockImplementationOnce(() => { throw ErrorHandler.CreateFSPIOPError(ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR) })
+      Request.sendRequest.mockImplementationOnce(() => { throw ErrorHandler.CreateFSPIOPError(ErrorHandler.Enums.FSPIOPErrorCodes.DESTINATION_COMMUNICATION_ERROR) })
 
       await expect(bulkQuotesModel.forwardBulkQuoteUpdate(mockData.headers, mockData.bulkQuoteId, mockData.bulkQuoteUpdate))
         .rejects
@@ -733,8 +734,8 @@ describe('BulkQuotesModel', () => {
       await bulkQuotesModel.forwardBulkQuoteGet(mockData.headers, mockData.bulkQuoteId)
 
       // Assert
-      expect(Http.httpRequest).toBeCalledTimes(1)
-      expect(Http.httpRequest).toBeCalledWith(expectedOptions, mockData.headers[Enum.Http.Headers.FSPIOP.SOURCE])
+      expect(Request.sendRequest).toBeCalledTimes(1)
+      expect(Request.sendRequest).toBeCalledWith(expect.objectContaining({ url: expectedOptions.url, method: expectedOptions.method, headers: expectedOptions.headers, payload: expectedOptions.data }))
     })
 
     it('forwards the request to the payee dfsp', async () => {
@@ -759,15 +760,15 @@ describe('BulkQuotesModel', () => {
       // Assert
       expect(mockSpan.injectContextToHttpRequest).toBeCalledTimes(1)
       expect(mockSpan.audit).toBeCalledTimes(1)
-      expect(Http.httpRequest).toBeCalledTimes(1)
-      expect(Http.httpRequest).toBeCalledWith(expectedOptions, mockData.headers[Enum.Http.Headers.FSPIOP.SOURCE])
+      expect(Request.sendRequest).toBeCalledTimes(1)
+      expect(Request.sendRequest).toBeCalledWith(expect.objectContaining({ url: expectedOptions.url, method: expectedOptions.method, headers: expectedOptions.headers, payload: expectedOptions.data }))
     })
 
     it('handles a http error', async () => {
       // Arrange
       expect.assertions(1)
       bulkQuotesModel._getParticipantEndpoint.mockImplementation(() => 'http://localhost:3333')
-      Http.httpRequest.mockImplementationOnce(() => { throw new Error('Test HTTP Error') })
+      Request.sendRequest.mockImplementationOnce(() => { throw new Error('Test HTTP Error') })
 
       // Act
       const action = async () => bulkQuotesModel.forwardBulkQuoteGet(mockData.headers, mockData.bulkQuoteId)
@@ -780,7 +781,7 @@ describe('BulkQuotesModel', () => {
       expect.assertions(1)
       bulkQuotesModel.envConfig.instrumentationMetricsDisabled = true
       bulkQuotesModel._getParticipantEndpoint.mockImplementation(() => 'http://localhost:3333')
-      Http.httpRequest.mockImplementationOnce(() => { throw new Error('Test HTTP Error') })
+      Request.sendRequest.mockImplementationOnce(() => { throw new Error('Test HTTP Error') })
 
       await expect(bulkQuotesModel.forwardBulkQuoteGet(mockData.headers, mockData.bulkQuoteId))
         .rejects

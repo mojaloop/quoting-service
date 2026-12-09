@@ -21,6 +21,7 @@
 
  * Mojaloop Foundation
  * Eugen Klymniuk <eugen.klymniuk@infitx.com>
+ - Yong Zhuo Yu <yongzhuoyu@gmail.com>
 
  --------------
  ******/
@@ -32,7 +33,6 @@ const { Jws } = require('@mojaloop/sdk-standard-components')
 // The following line will attempt to load the required filename with the added extensions: .js, .json, and finally .node.
 const rules = require('../../config/rules')
 const Config = require('../lib/config')
-const libHttp = require('../lib/http')
 const libUtil = require('../lib/util')
 const { logger } = require('../lib')
 const rulesEngine = require('./rulesEngine')
@@ -56,14 +56,12 @@ const createDeps = ({
   proxyClient,
   requestId,
   envConfig = new Config(),
-  httpRequest = libHttp.httpRequest,
   log = logger
 }) => ({
   db,
   proxyClient,
   requestId,
   envConfig,
-  httpRequest,
   log,
   jwsSignerFactory,
   libUtil,
