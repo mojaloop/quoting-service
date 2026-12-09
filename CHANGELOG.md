@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [17.15.4](https://github.com/mojaloop/quoting-service/compare/v17.15.3...v17.15.4) (2026-12-09)
+
+
+### Chore
+
+* address SonarCloud S930 in the docker wait script ([#474](https://github.com/mojaloop/quoting-service/issues/474)) ([ec9d5eb](https://github.com/mojaloop/quoting-service/commit/ec9d5ebf19e53cb7443975e218f6bb53dc85d094)), closes [mojaloop/project#4536](https://github.com/mojaloop/project/issues/4536)
+* **sbom:** update sbom [skip ci] ([59a4849](https://github.com/mojaloop/quoting-service/commit/59a4849f11d56a0f9193a9112834a22f8a13c924))
+
 ### [17.15.3](https://github.com/mojaloop/quoting-service/compare/v17.15.2...v17.15.3) (2026-12-09)
 
 
