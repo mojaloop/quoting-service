@@ -226,19 +226,41 @@ class BaseQuotesModel {
    *   injectSpanContext; passing it would emit a duplicate egress audit event.
    * - timeout: this service's HTTP_REQUEST_TIMEOUT_MS, rather than the shared library's own
    *   SHARED_HTTP_REQUEST_TIMEOUT_MS.
+   * - errors: see withoutTransportDetails.
    * @param {{ url: string, method: string, headers: Object, data?: Object }} opts
    */
   async sendFspiopRequest (opts) {
-    return Util.Request.sendRequest({
-      url: opts.url,
-      headers: opts.headers,
-      method: opts.method,
-      payload: opts.data,
-      jwsSigner: this.getJwsSigner(opts.headers),
-      hubNameRegex: this.envConfig.hubNameRegex,
-      axiosRequestOptionsOverride: { timeout: this.envConfig.httpRequestTimeoutMs },
-      ...this.getSendRequestHeaderOptions(opts.headers)
-    })
+    try {
+      return await Util.Request.sendRequest({
+        url: opts.url,
+        headers: opts.headers,
+        method: opts.method,
+        payload: opts.data,
+        jwsSigner: this.getJwsSigner(opts.headers),
+        hubNameRegex: this.envConfig.hubNameRegex,
+        axiosRequestOptionsOverride: { timeout: this.envConfig.httpRequestTimeoutMs },
+        ...this.getSendRequestHeaderOptions(opts.headers)
+      })
+    } catch (err) {
+      throw this.withoutTransportDetails(err)
+    }
+  }
+
+  /**
+   * When a request fails without an errorInformation in the response (4xx/5xx/network error),
+   * sendRequest builds the FSPIOP error itself and attaches the destination URL, HTTP status and raw
+   * response body as extensions. Those describe the other DFSP and must not reach a DFSP in an error
+   * callback, so the error is rebuilt with only its code and description (sendRequest has already
+   * logged the details). A 404 maps to CLIENT_ERROR (3000), not ID_NOT_FOUND (3200): it means the
+   * endpoint path wasn't found, not the quote.
+   * An error built from a downstream errorInformation has no cause, and is returned unchanged.
+   */
+  withoutTransportDetails (err) {
+    if (!err?.apiErrorCode || !err.cause) return err
+    const apiErrorCode = err.cause.response?.status === 404
+      ? ErrorHandler.Enums.FSPIOPErrorCodes.CLIENT_ERROR
+      : err.apiErrorCode
+    return ErrorHandler.Factory.createFSPIOPError(apiErrorCode, err.message, err.cause, err.replyTo)
   }
 
   injectSpanContext (span, requestOpts, operationName, tags = {}) {

@@ -46,6 +46,7 @@ const contentType = (resource, isIso, version) =>
 describe('outbound requests contract (real sendRequest) -->', () => {
   let server
   let baseUrl
+  let closedUrl // nothing listens here: connection refused
   let received
   let respondWith
 
@@ -55,12 +56,19 @@ describe('outbound requests contract (real sendRequest) -->', () => {
       req.on('data', chunk => { body += chunk })
       req.on('end', () => {
         received.push({ method: req.method, url: req.url, headers: req.headers, body: body ? JSON.parse(body) : undefined })
-        res.writeHead(respondWith.status, { 'content-type': 'application/json' })
-        res.end(respondWith.body ? JSON.stringify(respondWith.body) : undefined)
+        // error callbacks are always accepted, so tests can configure the forward's response alone
+        const { status, body: resBody } = req.url.endsWith('/error') ? { status: 200 } : respondWith
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(resBody ? JSON.stringify(resBody) : undefined)
       })
     })
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
     baseUrl = `http://127.0.0.1:${server.address().port}`
+
+    const closed = http.createServer()
+    await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve))
+    closedUrl = `http://127.0.0.1:${closed.address().port}`
+    await new Promise(resolve => closed.close(resolve))
   })
 
   afterAll(async () => {
@@ -213,6 +221,62 @@ describe('outbound requests contract (real sendRequest) -->', () => {
       await forward(model, headers)
 
       expect(received[0].headers['content-type']).toBe(headers['content-type'])
+    })
+
+    // A failed forward is turned into an error callback to the payer (handleException). The payer must
+    // get only the error code and description, not the payee's endpoint URL, HTTP status or raw
+    // response body that sendRequest attaches as extensions.
+    describe.each([
+      ['QuotesModel', QuotesModel, 'quotes', 'q-err', (m, h) => m.forwardQuoteRequest(h, { quoteId: 'q-err' }, payload)],
+      ['FxQuotesModel', FxQuotesModel, 'fxQuotes', 'c-err', (m, h) => m.forwardFxQuoteRequest(h, { conversionRequestId: 'c-err' }, payload)],
+      ['BulkQuotesModel', BulkQuotesModel, 'bulkQuotes', 'b-err', (m, h) => m.forwardBulkQuoteRequest(h, 'b-err', payload)]
+    ])('%s error callback after a failed forward', (_, Model, resource, id, forward) => {
+      // handleException needs a span; this stands in for the event-sdk span (no audit sink in unit tests)
+      const span = () => {
+        const s = { audit: async () => {}, finish: async () => {}, isFinished: false, setTags: () => {}, injectContextToHttpRequest: (opts) => opts }
+        s.getChild = () => s
+        return s
+      }
+
+      const forwardAndHandle = async (downstream) => {
+        const model = makeModel(Model)
+        // the forward goes to the payee (pinkbank), the error callback to the payer (greenbank)
+        model._getParticipantEndpoint = async (fspId) => (fspId === 'pinkbank' && !downstream) ? closedUrl : baseUrl
+        if (downstream) respondWith = downstream
+        const headers = dfspHeaders(contentType(resource, false, model.envConfig.protocolVersions.CONTENT.DEFAULT))
+
+        const error = await forward(model, headers).then(() => { throw new Error('forward should have failed') }, err => err)
+        await model.handleException('greenbank', id, error, headers, span())
+
+        const callbacks = received.filter(r => r.url === `/${resource}/${id}/error`)
+        expect(callbacks).toHaveLength(1)
+        return callbacks[0].body
+      }
+
+      test.each([
+        ['a 404 with no body', { status: 404 }, '3000'],
+        ['a 4xx with a non-FSPIOP body', { status: 400, body: { message: 'Bad thing', detail: 'payee-internal-detail' } }, '3000'],
+        ['a 5xx', { status: 503, body: { detail: 'payee-internal-detail' } }, '1001'],
+        ['connection refused', null, '1001']
+      ])('should send only the error code and description for %s', async (_, downstream, expectedCode) => {
+        const body = await forwardAndHandle(downstream)
+
+        expect(body.errorInformation.errorCode).toBe(expectedCode)
+        expect(body.errorInformation.errorDescription).toEqual(expect.any(String))
+        expect(body.errorInformation.extensionList).toBeUndefined()
+        const sent = JSON.stringify(body)
+        expect(sent).not.toContain('payee-internal-detail')
+        expect(sent).not.toContain(baseUrl)
+        expect(sent).not.toContain(closedUrl)
+      })
+
+      test('should pass a downstream errorInformation on unchanged', async () => {
+        const errorInformation = { errorCode: '3204', errorDescription: 'Party not found' }
+
+        const body = await forwardAndHandle({ status: 400, body: { errorInformation } })
+
+        expect(body.errorInformation).toEqual(errorInformation)
+      })
     })
 
     test('should pass extra rule-added headers through on a forwarded quote request', async () => {
