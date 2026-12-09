@@ -202,7 +202,7 @@
     "knex": "^3.3.0",
     "memory-cache": "0.2.0",
     "minimist": "1.2.8",
-    "mysql2": "^3.26.3",
+    "mysql2": "^3.26.4",
     "node-fetch": "3.3.2",
     "parse-strings-in-object": "2.0.0",
     "rc": "1.2.8"
