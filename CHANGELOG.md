@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [17.15.3](https://github.com/mojaloop/quoting-service/compare/v17.15.2...v17.15.3) (2026-12-09)
+
+
+### Chore
+
+* **sbom:** update sbom [skip ci] ([3511c6a](https://github.com/mojaloop/quoting-service/commit/3511c6a5171685dad5725cad469d42b24993c683))
+
+
+### Refactors
+
+* **quotes:** use central-services-shared sendRequest for forwarded requests ([#494](https://github.com/mojaloop/quoting-service/issues/494)) ([eea4376](https://github.com/mojaloop/quoting-service/commit/eea437622d6fe8faf4f8b438a6261261bc867bb5)), closes [mojaloop/project#4444](https://github.com/mojaloop/project/issues/4444) [#479](https://github.com/mojaloop/quoting-service/issues/479) [#493](https://github.com/mojaloop/quoting-service/issues/493)
+
 ### [17.15.2](https://github.com/mojaloop/quoting-service/compare/v17.15.1...v17.15.2) (2026-12-08)
 
 
