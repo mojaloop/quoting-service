@@ -175,7 +175,7 @@ describe('Server Tests', () => {
     expect(mockProducer.connectAll).toHaveBeenCalledTimes(1)
   })
 
-  it('handles exception when starting', async () => {
+  it('rejects when starting fails', async () => {
     // Arrange
     const mockRegister = jest.fn().mockImplementationOnce(() => { throw new Error('Test Error') })
     const mockStart = jest.fn()
@@ -194,19 +194,65 @@ describe('Server Tests', () => {
       }
     }))
 
-    const { logger } = require('../../src/lib')
-    const spyErrorLog = jest.spyOn(logger, 'error')
-
     // Act
     const server = require('../../src/server')
-    await server()
 
     // Assert
+    await expect(server()).rejects.toThrow('Test Error')
     expect(mockRegister).toHaveBeenCalledTimes(1)
     expect(mockStart).not.toHaveBeenCalled()
     expect(mockRoute).not.toHaveBeenCalled()
     expect(mockLog).not.toHaveBeenCalled()
-    expect(spyErrorLog).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops the server, then the producers and the payload cache', async () => {
+    // Arrange
+    const order = []
+    const payloadCache = { disconnect: jest.fn(async () => { order.push('payloadCache') }) }
+    require('../../src/lib').initPayloadCache.mockResolvedValueOnce(payloadCache)
+    Hapi.Server.mockImplementationOnce(() => ({
+      app: {},
+      register: jest.fn(),
+      route: jest.fn(),
+      start: jest.fn(),
+      log: jest.fn(),
+      stop: jest.fn(async () => { order.push('server') }),
+      info: { host: 'localhost', port: 3333, uri: 'http://localhost:3333' }
+    }))
+    mockProducer.disconnect.mockImplementationOnce(async () => { order.push('producers') })
+
+    const server = require('../../src/server')
+    await server()
+
+    // Act
+    await server.stop()
+
+    // Assert
+    expect(order).toEqual(['server', 'producers', 'payloadCache'])
+  })
+
+  it('runs every stop step when one fails, then rejects', async () => {
+    // Arrange
+    mockProducer.disconnect.mockClear()
+    const payloadCache = { disconnect: jest.fn() }
+    require('../../src/lib').initPayloadCache.mockResolvedValueOnce(payloadCache)
+    Hapi.Server.mockImplementationOnce(() => ({
+      app: {},
+      register: jest.fn(),
+      route: jest.fn(),
+      start: jest.fn(),
+      log: jest.fn(),
+      stop: jest.fn(async () => { throw new Error('server stop failed') }),
+      info: { host: 'localhost', port: 3333, uri: 'http://localhost:3333' }
+    }))
+
+    const server = require('../../src/server')
+    await server()
+
+    // Act & Assert
+    await expect(server.stop()).rejects.toThrow(AggregateError)
+    expect(mockProducer.disconnect).toHaveBeenCalled()
+    expect(payloadCache.disconnect).toHaveBeenCalled()
   })
 
   it('registers JWS validation when jwsValidate is true', async () => {

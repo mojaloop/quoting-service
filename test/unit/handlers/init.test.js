@@ -39,6 +39,7 @@ const init = require('../../../src/handlers/init')
 const Database = require('../../../src/data/cachedDatabase')
 const { Functionalities } = require('../../../src/lib/enum')
 const { createProxyClient } = require('../../../src/lib/proxy')
+const createConsumers = require('../../../src/handlers/createConsumers')
 
 const handlerList = [Functionalities.QUOTE]
 
@@ -69,6 +70,22 @@ describe('init Tests -->', () => {
 
     await expect(init.stopFn()).resolves.toBeUndefined()
     expect(mockProxyCache.disconnect).toHaveBeenCalled()
+  })
+
+  test('should wait for every consumer to disconnect', async () => {
+    isDbOk = true
+    const disconnected = []
+    const consumer = name => ({
+      disconnect: jest.fn(callback => setImmediate(() => {
+        disconnected.push(name)
+        callback()
+      }))
+    })
+    createConsumers.mockResolvedValueOnce({ quotesPost: consumer('quotesPost'), quotesPut: consumer('quotesPut') })
+    await init.startFn(handlerList)
+
+    await init.stopFn()
+    expect(disconnected.sort()).toEqual(['quotesPost', 'quotesPut'])
   })
 
   test('should execute startFn without error if DB is connected', async () => {

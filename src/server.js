@@ -154,7 +154,12 @@ const initServer = async function (config, topicNames) {
       resources,
       supportedProtocolContentVersions,
       supportedProtocolAcceptVersions,
-      apiType: config.isIsoApi ? API_TYPES.iso20022 : API_TYPES.fspiop
+      apiType: config.isIsoApi ? API_TYPES.iso20022 : API_TYPES.fspiop,
+      proxies: {
+        switchUrl: config.switchEndpoint,
+        hubName: config.hubName,
+        cacheConfig: { expiresIn: config.participantDataCacheExpiresInMs, generateTimeout: false }
+      }
     }
   }
 
@@ -250,6 +255,8 @@ const connectAllProducers = async (config) => {
   return producersConfigs.map(({ topicConfig }) => topicConfig.topicName)
 }
 
+let runningServer
+
 /**
  * @function start
  * @description Starts the web server
@@ -257,36 +264,32 @@ const connectAllProducers = async (config) => {
 async function start () {
   initializeInstrumentation(config)
 
-  return connectAllProducers(config)
-    .then(topicNames => initServer(config, topicNames))
-    .then(server => {
-      // Ignore coverage here as simulating `process.on('SIGTERM'...)` kills jest
-      /* istanbul ignore next */
-      ['SIGINT', 'SIGTERM'].forEach(sig => process.on(sig, () => {
-        logger.info(`Received ${sig}, closing server...`)
-        let isError
-        server.stop({ timeout: 10000 })
-          .then(err => {
-            isError = !!err
-            logger.verbose('server stopped', err)
-          })
-          .then(() => Producer.disconnect())
-          .catch(err => {
-            isError = true
-            logger.warn('error during exiting process', err)
-          })
-          .finally(() => {
-            const exitCode = (isError) ? 1 : 0
-            logger.info('process exit code:', { exitCode })
-            process.exit(exitCode)
-          })
-      }))
-      server.log(['info'], `Server running on ${server.info.uri}`)
-      return server
-    }).catch(err => {
-      logger.error('Error initializing server: ', err)
-      return null
-    })
+  const topicNames = await connectAllProducers(config)
+  runningServer = await initServer(config, topicNames)
+  runningServer.log(['info'], `Server running on ${runningServer.info.uri}`)
+  return runningServer
+}
+
+/**
+ * @function stop
+ * @description Stops the web server, then disconnects the producers and the payload cache.
+ * Every step runs; failures are thrown together at the end.
+ */
+async function stop () {
+  const steps = [
+    () => runningServer?.stop({ timeout: 10000 }),
+    () => Producer.disconnect(),
+    () => runningServer?.app?.payloadCache?.disconnect()
+  ]
+  const failures = []
+  for (const step of steps) {
+    try {
+      await step()
+    } catch (err) {
+      failures.push(err)
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, 'stop failed')
 }
 
 const loadJwsKeys = (dir) => {
@@ -320,5 +323,6 @@ const watchJwsKeys = (dir, keyMap) => {
 }
 
 module.exports = start
+module.exports.stop = stop
 module.exports._loadJwsKeys = loadJwsKeys
 module.exports._watchJwsKeys = watchJwsKeys
