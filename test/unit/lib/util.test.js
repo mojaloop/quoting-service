@@ -31,14 +31,12 @@
 
 jest.mock('axios')
 jest.mock('@mojaloop/central-services-logger')
-jest.mock('../../../src/lib/http')
 
 const fs = require('node:fs/promises')
 const axios = require('axios')
 const Logger = require('@mojaloop/central-services-logger')
 const { Cache } = require('memory-cache')
-const { Enum } = require('@mojaloop/central-services-shared')
-const Http = require('../../../src/lib/http')
+const { Enum, Util } = require('@mojaloop/central-services-shared')
 
 let Config = require('../../../src/lib/config.js')
 const { RESOURCES, ISO_HEADER_PART } = require('../../../src/constants')
@@ -526,11 +524,25 @@ describe('util', () => {
       jest.mock('../../../src/lib/config')
     })
 
+    // util.js calls sendRequest on the central-services-shared instance loaded at the top of this file
+    let sendRequest
+    const participantRequest = (fspId) => expect.objectContaining({
+      url: 'http://localhost:3001/participants/' + fspId,
+      source: config.hubName,
+      destination: config.hubName,
+      axiosRequestOptionsOverride: { timeout: config.httpRequestTimeoutMs }
+    })
+
     beforeEach(() => {
       // restore the current method in test to its original implementation
       axios.request.mockRestore()
+      sendRequest = jest.spyOn(Util.Request, 'sendRequest').mockImplementation(() => { throw new Error('unexpected sendRequest call') })
       jest.resetModules()
       Config = require('../../../src/lib/config')
+    })
+
+    afterEach(() => {
+      sendRequest.mockRestore()
     })
 
     afterAll(() => {
@@ -541,16 +553,16 @@ describe('util', () => {
       // Arrange
       const payer = { data: { accounts: [{ accountId: 1, ledgerAccountType: 'POSITION', isActive: 1 }] } }
       const payee = { data: { accounts: [{ accountId: 2, ledgerAccountType: 'POSITION', isActive: 1 }] } }
-      Http.httpRequestBase
-        .mockImplementationOnce(() => { return payer })
-        .mockImplementationOnce(() => { return payee })
+      sendRequest
+        .mockResolvedValueOnce(payer)
+        .mockResolvedValueOnce(payee)
       // Act
       const result = await fetchParticipantInfo(mockData.headers['fspiop-source'], mockData.headers['fspiop-destination'])
       // Assert
       expect(result).toEqual({ payer: payer.data, payee: payee.data })
-      expect(Http.httpRequestBase.mock.calls.length).toBe(2)
-      expect(Http.httpRequestBase.mock.calls[0][0]).toEqual({ url: 'http://localhost:3001/participants/' + mockData.headers['fspiop-source'] })
-      expect(Http.httpRequestBase.mock.calls[1][0]).toEqual({ url: 'http://localhost:3001/participants/' + mockData.headers['fspiop-destination'] })
+      expect(sendRequest).toHaveBeenCalledTimes(2)
+      expect(sendRequest).toHaveBeenNthCalledWith(1, participantRequest(mockData.headers['fspiop-source']))
+      expect(sendRequest).toHaveBeenNthCalledWith(2, participantRequest(mockData.headers['fspiop-destination']))
     })
 
     it('returns original payer and original payee data structure when they are proxied', async () => {
@@ -588,7 +600,7 @@ describe('util', () => {
           proxiedParticipant: true
         }
       })
-      expect(Http.httpRequestBase.mock.calls.length).toBe(0)
+      expect(sendRequest).not.toHaveBeenCalled()
     })
 
     it('caches payer and payee when cache is provided', async () => {
@@ -596,53 +608,59 @@ describe('util', () => {
       // Arrange
       const payer = { data: { accounts: [{ accountId: 1, ledgerAccountType: 'POSITION', isActive: 1 }] } }
       const payee = { data: { accounts: [{ accountId: 2, ledgerAccountType: 'POSITION', isActive: 1 }] } }
-      Http.httpRequestBase
-        .mockImplementationOnce(() => { return payer })
-        .mockImplementationOnce(() => { return payee })
+      sendRequest
+        .mockResolvedValueOnce(payer)
+        .mockResolvedValueOnce(payee)
       // Act
       const result = await fetchParticipantInfo(
         mockData.headers['fspiop-source'],
         mockData.headers['fspiop-destination'],
         cache
       )
-      await fetchParticipantInfo(
+      const cachedResult = await fetchParticipantInfo(
         mockData.headers['fspiop-source'],
         mockData.headers['fspiop-destination'],
         cache
       )
       // Assert
       expect(result).toEqual({ payer: payer.data, payee: payee.data })
-      expect(Http.httpRequestBase.mock.calls.length).toBe(2)
-      expect(Http.httpRequestBase.mock.calls[0][0]).toEqual({ url: 'http://localhost:3001/participants/' + mockData.headers['fspiop-source'] })
-      expect(Http.httpRequestBase.mock.calls[1][0]).toEqual({ url: 'http://localhost:3001/participants/' + mockData.headers['fspiop-destination'] })
-      expect(Http.httpRequestBase.mock.calls[2]).toBeUndefined()
+      expect(cachedResult).toEqual(result)
+      expect(sendRequest).toHaveBeenCalledTimes(2)
+      expect(sendRequest).toHaveBeenNthCalledWith(1, participantRequest(mockData.headers['fspiop-source']))
+      expect(sendRequest).toHaveBeenNthCalledWith(2, participantRequest(mockData.headers['fspiop-destination']))
       cache.clear()
     })
 
-    it('throws an unhandled exception if the first attempt of `Http.httpRequestBase` throws an exception', async () => {
-      Http.httpRequestBase
-        .mockImplementationOnce(() => { throw new Error('foo') })
-
-      await expect(fetchParticipantInfo(mockData.headers['fspiop-source'], mockData.headers['fspiop-destination']))
-        .rejects
-        .toHaveProperty('message', 'foo')
-
-      expect(Http.httpRequestBase.mock.calls.length).toBe(1)
-      expect(Http.httpRequestBase.mock.calls[0][0]).toEqual({ url: 'http://localhost:3001/participants/' + mockData.headers['fspiop-source'] })
+    const lookupFailed = (cause) => expect.objectContaining({
+      apiErrorCode: expect.objectContaining({ code: '2001' }),
+      message: 'Failed to fetch participant data',
+      cause
     })
 
-    it('throws an unhandled exception if the second attempt of `Http.httpRequestBase` throws an exception', async () => {
-      Http.httpRequestBase
-        .mockImplementationOnce(() => { return { success: true } })
-        .mockImplementationOnce(() => { throw new Error('foo') })
+    it('throws an internal server error if the payer lookup fails', async () => {
+      const cause = new Error('foo')
+      sendRequest.mockRejectedValueOnce(cause)
 
       await expect(fetchParticipantInfo(mockData.headers['fspiop-source'], mockData.headers['fspiop-destination']))
         .rejects
-        .toHaveProperty('message', 'foo')
+        .toEqual(lookupFailed(cause))
 
-      expect(Http.httpRequestBase.mock.calls.length).toBe(2)
-      expect(Http.httpRequestBase.mock.calls[0][0]).toEqual({ url: 'http://localhost:3001/participants/' + mockData.headers['fspiop-source'] })
-      expect(Http.httpRequestBase.mock.calls[1][0]).toEqual({ url: 'http://localhost:3001/participants/' + mockData.headers['fspiop-destination'] })
+      expect(sendRequest).toHaveBeenCalledTimes(1)
+      expect(sendRequest).toHaveBeenNthCalledWith(1, participantRequest(mockData.headers['fspiop-source']))
+    })
+
+    it('throws an internal server error if the payee lookup fails', async () => {
+      const cause = new Error('foo')
+      sendRequest
+        .mockResolvedValueOnce({ data: { success: true } })
+        .mockRejectedValueOnce(cause)
+
+      await expect(fetchParticipantInfo(mockData.headers['fspiop-source'], mockData.headers['fspiop-destination']))
+        .rejects
+        .toEqual(lookupFailed(cause))
+
+      expect(sendRequest).toHaveBeenCalledTimes(2)
+      expect(sendRequest).toHaveBeenNthCalledWith(2, participantRequest(mockData.headers['fspiop-destination']))
     })
 
     it('self heals source proxy mapping if not found', async () => {

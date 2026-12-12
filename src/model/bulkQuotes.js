@@ -33,8 +33,6 @@
  --------------
  ******/
 
-const axios = require('axios')
-
 const { Enum } = require('@mojaloop/central-services-shared')
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
 const EventSdk = require('@mojaloop/event-sdk')
@@ -43,9 +41,6 @@ const LOCAL_ENUM = require('../lib/enum')
 const BaseQuotesModel = require('./BaseQuotesModel')
 
 const reformatFSPIOPError = ErrorHandler.Factory.reformatFSPIOPError
-
-delete axios.defaults.headers.common.Accept
-delete axios.defaults.headers.common['Content-Type']
 
 /**
  * Encapsulates operations on the bulkQuotes domain model

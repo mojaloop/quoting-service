@@ -46,7 +46,6 @@ const { logger } = require('../lib')
 const Config = require('./config')
 
 const rethrow = require('@mojaloop/central-services-shared').Util.rethrow.with('QS')
-const { httpRequestBase } = require('./http')
 const config = new Config()
 
 const failActionHandler = async (request, h, err) => {
@@ -294,11 +293,27 @@ const fetchParticipantInfo = async (source, destination, cache, proxyClient) => 
 }
 
 const cacheParticipantData = async (dfspId, config, cache) => {
-  const url = `${config.switchEndpoint}/participants/${dfspId}`
-  const res = await httpRequestBase({ url })
-  const participantData = { data: res.data }
-  cache && cache.put(`fetchParticipantInfo_${dfspId}`, participantData, config.participantDataCacheExpiresInMs)
-  return participantData
+  const { hubName, hubNameRegex } = config
+  let res
+  try {
+    res = await Util.Request.sendRequest({
+      url: `${config.switchEndpoint}/participants/${dfspId}`,
+      headers: Util.Http.SwitchDefaultHeaders(hubName, Enum.Http.HeaderResources.PARTICIPANTS, hubName),
+      source: hubName,
+      destination: hubName,
+      hubNameRegex,
+      axiosRequestOptionsOverride: { timeout: config.httpRequestTimeoutMs }
+    })
+  } catch (err) {
+    // This is the hub's own lookup, so the payer can't act on why it failed, and sendRequest's error
+    // carries internal URLs and response bodies. sendRequest has already logged the details.
+    throw ErrorHandler.Factory.createFSPIOPError(
+      ErrorHandler.Enums.FSPIOPErrorCodes.INTERNAL_SERVER_ERROR, 'Failed to fetch participant data', err
+    )
+  }
+  // cache the participant itself: fetchParticipantInfo returns cache hits as they are
+  cache && cache.put(`fetchParticipantInfo_${dfspId}`, res.data, config.participantDataCacheExpiresInMs)
+  return { data: res.data }
 }
 
 const getParticipantEndpoint = async ({ fspId, endpointType, db, log = logger, proxyClient = null }) => {

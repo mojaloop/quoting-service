@@ -28,8 +28,6 @@
 --------------
 ******/
 
-const axios = require('axios')
-
 const { Enum } = require('@mojaloop/central-services-shared')
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
 const EventSdk = require('@mojaloop/event-sdk')
@@ -42,8 +40,6 @@ const { RESOURCES, ERROR_MESSAGES } = require('../constants')
 const BaseQuotesModel = require('./BaseQuotesModel')
 
 const reformatFSPIOPError = ErrorHandler.Factory.reformatFSPIOPError
-
-axios.defaults.headers.common = {}
 
 class FxQuotesModel extends BaseQuotesModel {
   /**
