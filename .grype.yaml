@@ -515,6 +515,24 @@ ignore:
   - vulnerability: CVE-2026-107493
     include-aliases: true
     reason: 'Alpine base image package (apk): libcrypto3 - no npm fix available as of 2026-11-23 (high severity)'
+  - vulnerability: GHSA-2xp8-p559-r942
+    include-aliases: true
+    reason: >-
+      css-what@6.2.2 (moderate severity) - transitive via central-services-shared > shins > cheerio, used only by the
+      API doc builder with fixed selectors, never request data. The fix (css-what 8.1) is ESM-only and cheerio-select 2
+      / css-select 5 can't use it. Matches audit-ci.jsonc allowlist.
+  - vulnerability: GHSA-4x64-245j-54h4
+    include-aliases: true
+    reason: >-
+      css-what@6.2.2 (moderate severity) - transitive via central-services-shared > shins > cheerio, used only by the
+      API doc builder with fixed selectors, never request data. The fix (css-what 8.1) is ESM-only and cheerio-select 2
+      / css-select 5 can't use it. Matches audit-ci.jsonc allowlist.
+  - vulnerability: GHSA-9j36-46c5-8qff
+    include-aliases: true
+    reason: >-
+      css-what@6.2.2 (moderate severity) - transitive via central-services-shared > shins > cheerio, used only by the
+      API doc builder with fixed selectors, never request data. The fix (css-what 8.1) is ESM-only and cheerio-select 2
+      / css-select 5 can't use it. Matches audit-ci.jsonc allowlist.
 output:
   - table
   - json
