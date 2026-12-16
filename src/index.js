@@ -36,6 +36,7 @@
  ******/
 /* istanbul ignore file */
 
-const server = require('./server')
+const { Util: { startingProcess } } = require('@mojaloop/central-services-shared')
+const start = require('./server')
 
-module.exports = server()
+module.exports = startingProcess(start, start.stop)

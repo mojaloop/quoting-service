@@ -42,6 +42,7 @@ let db
 let proxyClient
 let consumersMap
 let monitoringServer
+let payloadCache
 
 const startFn = async (handlerList, appConfig = undefined) => {
   const config = appConfig || new Config()
@@ -68,6 +69,7 @@ const startFn = async (handlerList, appConfig = undefined) => {
 
   const { quotesModelFactory, bulkQuotesModelFactory, fxQuotesModelFactory } = modelFactory(db, proxyClient)
 
+  payloadCache = await initPayloadCache(config)
   const handler = new QuotingHandler({
     quotesModelFactory,
     bulkQuotesModelFactory,
@@ -75,7 +77,7 @@ const startFn = async (handlerList, appConfig = undefined) => {
     config,
     logger,
     cache: new Cache(),
-    payloadCache: await initPayloadCache(config),
+    payloadCache,
     tracer: Tracer
   })
 
@@ -89,12 +91,12 @@ const startFn = async (handlerList, appConfig = undefined) => {
 const stopFn = async () => {
   await monitoringServer?.stop()
 
-  proxyClient?.isConnected && await proxyClient.disconnect()
-
-  /* istanbul ignore next */
   if (consumersMap) {
-    await Promise.all(Object.values(consumersMap).map(consumer => consumer.disconnect()))
+    await Promise.all(Object.values(consumersMap).map(consumer => new Promise(resolve => consumer.disconnect(resolve))))
   }
+
+  proxyClient?.isConnected && await proxyClient.disconnect()
+  await payloadCache?.disconnect()
   await db?.disconnect()
   logger.info('stopFn is done')
 }
