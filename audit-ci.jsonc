@@ -19,6 +19,11 @@
     "GHSA-253c-mchw-3w2r",
     "GHSA-cv27-6wvh-8x7j",
     "GHSA-x3q4-9hxx-gx8m",
-    "GHSA-c6wh-w8c3-cv3g" // glob@7 via jest 29 / rimraf 3 (dev-only); fix is glob 14, which rimraf 3's callback API cannot use
+    "GHSA-c6wh-w8c3-cv3g", // glob@7 via jest 29 / rimraf 3 (dev-only); fix is glob 14, which rimraf 3's callback API cannot use
+    // css-what@6 via ml-schema-transformer-lib > central-services-shared@18 > shins > cheerio: only used by the API doc
+    // builder with fixed selectors, never request data. Fix is css-what 8.1 (ESM-only), which cheerio-select 2 / css-select 5 can't use
+    "GHSA-2xp8-p559-r942",
+    "GHSA-4x64-245j-54h4",
+    "GHSA-9j36-46c5-8qff"
   ]
 }

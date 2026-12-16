@@ -35,7 +35,6 @@ const path = require('node:path')
 const axios = require('axios')
 
 jest.mock('axios')
-jest.mock('../../../src/lib/http')
 axios.create = jest.fn(() => axios)
 
 const ErrorHandler = require('@mojaloop/central-services-error-handling')
